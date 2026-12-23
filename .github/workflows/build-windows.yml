@@ -1,0 +1,21 @@
+name: build-windows
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install pyinstaller
+      - run: pyinstaller --noconfirm build.spec
+      - name: smoke test cli exe
+        shell: pwsh
+        run: |
+          .\dist\wuzhongguan-cli.exe status --json
+          .\dist\wuzhongguan-cli.exe publish post.example.json --json
+          if (-not (Test-Path .\dist\一键五发.exe)) { throw "GUI exe missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wuzhongguan-publish-windows
+          path: dist/*.exe
