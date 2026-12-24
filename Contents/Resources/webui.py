@@ -596,7 +596,8 @@ pre{background:#0d1117;border:1px solid #303a46;border-radius:10px;padding:14px;
 <div class="hint" id="hint-video"></div>
 <label>封面图片（可选，点「选择封面…」或手动填路径）</label>
 <div class="pathrow"><input name="cover" value="__COVER__" placeholder="/Users/你/Movies/封面.jpg">
-<button type="button" onclick="pickFile('cover')">选择封面…</button></div>
+<button type="button" onclick="pickFile('cover')">选择封面…</button>
+<button type="button" onclick="previewCover()">预览封面…</button></div>
 <div class="hint" id="hint-cover"></div>
 <label>标题</label><input name="title" placeholder="标题写这里">
 <label>简介</label><textarea name="desc" rows="3"></textarea>
@@ -613,7 +614,17 @@ __PLATS__
 </div></form>
 <label>日志</label><pre id="log">就绪。首次使用先检测登录态，没装 sau 会如实报错。</pre>
 <div class="btns"><button type="button" onclick="clearLog()">清除日志</button></div>
-</div><script>
+</div>
+<div id="covermodal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:99;align-items:center;justify-content:center" onclick="if(event.target===this)closeCover()">
+<div style="background:#1a2129;padding:16px;border-radius:14px;max-width:92vw;max-height:92vh;overflow:auto;text-align:center">
+<div style="display:flex;gap:12px;justify-content:space-between;align-items:center;margin-bottom:10px">
+<span id="covername" style="font-size:13px;color:#93a3b5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+<button type="button" onclick="closeCover()" style="padding:6px 12px;font-size:13px">关闭</button>
+</div>
+<img id="coverimg" style="max-width:85vw;max-height:76vh;border-radius:8px;background:#0d1117" alt="封面预览">
+<div id="covererr" style="display:none;color:#ffd60a;font-size:13px;margin-top:8px">找不到该封面文件，请重新选择</div>
+</div></div>
+<script>
 async function postAct(fd){
  fd.set('token','__TOKEN__');
  const r=await fetch('/act',{method:'POST',body:new URLSearchParams(fd)});
@@ -651,6 +662,22 @@ async function checkFile(kind){
 for(const k of ['video','cover']){
  document.querySelector('[name='+k+']').addEventListener('change',()=>checkFile(k));
  checkFile(k);
+}
+function previewCover(){
+ const p=document.querySelector('[name=cover]').value.trim();
+ if(!p){alert('先选择或填写封面图片路径');return;}
+ document.getElementById('covername').textContent=p;
+ document.getElementById('covererr').style.display='none';
+ const img=document.getElementById('coverimg');
+ img.style.display='block';
+ img.onerror=()=>{img.style.display='none';document.getElementById('covererr').style.display='block';};
+ img.src='/cover?t='+Date.now()+'&path='+encodeURIComponent(p);
+ document.getElementById('covermodal').style.display='flex';
+}
+function closeCover(){
+ document.getElementById('covermodal').style.display='none';
+ const img=document.getElementById('coverimg');
+ img.onerror=null; img.src='';
 }
 setInterval(async()=>{const r=await fetch('/log');const t=await r.text();
  const el=document.getElementById('log'); if(el.textContent!==t){el.textContent=t;el.scrollTop=el.scrollHeight;}},800);
@@ -797,6 +824,26 @@ class H(BaseHTTPRequestHandler):
             p = (qs.get("path") or [""])[0]
             self._send(json.dumps({"exists": bool(p) and Path(p).is_file()},
                                   ensure_ascii=False), "application/json; charset=utf-8")
+        elif self.path.startswith("/cover"):
+            qs = parse_qs(urlparse(self.path).query)
+            p = (qs.get("path") or [""])[0]
+            types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                     ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+                     ".heic": "image/heic"}
+            f = Path(p) if p else None
+            if (f and f.is_file() and f.suffix.lower() in types
+                    and f.stat().st_size <= 30 * 1024 * 1024):
+                data = f.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", types[f.suffix.lower()])
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_response(404)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
         elif self.path.startswith("/qrstate"):
             qs = parse_qs(urlparse(self.path).query)
             plat = (qs.get("platform") or [QR_PLATFORM[0] or "douyin"])[0]
