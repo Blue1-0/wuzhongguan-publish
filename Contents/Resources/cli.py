@@ -29,7 +29,7 @@ sys.path.insert(0, str(HERE))
 import publish as core  # noqa: E402
 import setup_sau  # noqa: E402
 
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 # 清掉外部注入的 PYTHONPATH shim，保证 sau/pip 等子进程不会因 sitecustomize 崩溃
 os.environ.pop("PYTHONPATH", None)
 os.environ.pop("PYTHONSTARTUP", None)
@@ -166,39 +166,71 @@ def _publish(args, schedule: str | None) -> int:
     key = core.post_key(post)
     done = ledger.get(key, {}).get("platforms", {})
     results = []
-    for p in plats:  # 一个个来，失败停
+    use_progress = bool(getattr(args, "progress", False)) and not args.json
+
+    def progress(event, p, status="", reason=""):
+        if not use_progress:
+            return
+        d = {"event": event, "platform": p, "cn": core.PLATFORM_CN.get(p, p)}
+        if status:
+            d["status"] = status
+        if reason:
+            d["reason"] = reason
+        print("@@WZG_PROGRESS@@" + json.dumps(d, ensure_ascii=False), flush=True)
+
+    for p in plats:  # 一个个来，失败隔离
         cmd = core.build_cmd(p, post, args.account, base)
         if sau:
             cmd[0] = sau
         if p in done and not args.force:
-            results.append({"platform": p, "status": "skipped-ledger", "cmd": cmd})
+            ts = done[p].get("time", "")
+            reason = f"台账已记录发布{('（' + ts + '）') if ts else ''}，跳过防重复"
+            results.append({"platform": p, "status": "skipped-ledger", "cmd": cmd, "reason": reason})
+            progress("start", p)
+            progress("done", p, "skipped", reason)
             continue
+        progress("start", p)
         if args.execute:
             if not sau:
-                results.append({"platform": p, "status": "no-sau", "cmd": cmd})
+                reason = "sau 引擎未安装，请先跑 setup"
+                results.append({"platform": p, "status": "no-sau", "cmd": cmd, "reason": reason})
+                progress("done", p, "failed", reason)
                 emit(args, {"command": "publish", "executed": False, "results": results,
                             "error": "sau 未安装，先跑 setup"})
                 return 3
             if not args.skip_check and core.check_login(p, args.account) == "expired":
+                reason = "登录态已过期，需重新扫码登录"
                 results.append({"platform": p, "status": "login-expired", "cmd": cmd,
-                                "fix": f"cli login --platform {p}"})
+                                "fix": f"cli login --platform {p}", "reason": reason})
+                progress("done", p, "failed", reason)
                 continue  # 失败隔离：一个平台过期不堵其他平台
-            rc = core.run_with_timeout(cmd, timeout=getattr(args, "timeout", 600))
+            tail = []
+            rc = core.run_with_timeout(cmd, timeout=getattr(args, "timeout", 600), tail=tail)
             if rc != 0:
-                results.append({"platform": p, "status": "failed", "exit": rc, "cmd": cmd})
+                detail = " | ".join(tail[-3:])[:300] if tail else ""
+                reason = (f"超时（{args.timeout}秒未完成）" if rc == 124 else f"发布进程退出码 {rc}")
+                if detail:
+                    reason += "：" + detail
+                results.append({"platform": p, "status": "failed", "exit": rc,
+                                "cmd": cmd, "reason": reason})
+                progress("done", p, "failed", reason)
                 continue
             from datetime import datetime
             import platform as _pf
+            ts = datetime.now().isoformat(timespec="seconds")
             entry = ledger.setdefault(key, {"title": post["title"],
                                             "file": Path(post["file"]).name, "platforms": {}})
-            entry["platforms"][p] = {"time": datetime.now().isoformat(timespec="seconds"),
+            entry["platforms"][p] = {"time": ts,
                                      "machine": _pf.node() or _pf.system(),
                                      "schedule": schedule}
             core.save_ledger(base, ledger)
-            results.append({"platform": p, "status": "scheduled" if schedule else "published",
-                            "cmd": cmd})
+            status = "scheduled" if schedule else "published"
+            reason = ("已定时 " + str(schedule)) if schedule else "发布成功 ✓"
+            results.append({"platform": p, "status": status, "cmd": cmd, "reason": reason})
+            progress("done", p, "success", reason)
         else:
             results.append({"platform": p, "status": "dry-run", "cmd": cmd})
+            progress("done", p, "skipped", "仅预览命令（dry-run）")
     human = "\n".join(f"{core.PLATFORM_CN[r['platform']]}: {r['status']}  "
                       + " ".join(r["cmd"]) for r in results)
     if not args.execute:
@@ -409,6 +441,7 @@ def main() -> int:
         p.add_argument("post_json"); p.add_argument("--platforms")
         p.add_argument("--execute", action="store_true"); p.add_argument("--force", action="store_true")
         p.add_argument("--skip-check", action="store_true")
+        p.add_argument("--progress", action="store_true", help="输出逐平台进度事件（供网页界面）")
         p.add_argument("--timeout", type=int, default=600, help="单平台超时秒数")
         if name == "schedule":
             p.add_argument("--at", required=True, help='如 "2026-12-24 20:00"，建议提前>2小时')

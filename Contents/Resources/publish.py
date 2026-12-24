@@ -66,8 +66,11 @@ def clean_env() -> dict:
     return env
 
 
-def run_with_timeout(cmd: list[str], timeout: int = 600) -> int:
-    """流式输出+看门狗线程超时杀进程组（无输出卡死也能杀）。超时返回124。"""
+def run_with_timeout(cmd: list[str], timeout: int = 600, tail: list[str] | None = None) -> int:
+    """流式输出+看门狗线程超时杀进程组（无输出卡死也能杀）。超时返回124。
+
+    tail 传入列表时收集最近 12 行输出，供界面展示失败原因。
+    """
     import threading
     kw = {"start_new_session": True} if os.name == "posix" else {}
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -91,6 +94,9 @@ def run_with_timeout(cmd: list[str], timeout: int = 600) -> int:
     try:
         for line in proc.stdout:
             print(line, end="", flush=True)
+            if tail is not None and line.strip():
+                tail.append(line.rstrip())
+                del tail[:-12]
         proc.wait()
     finally:
         timer.cancel()

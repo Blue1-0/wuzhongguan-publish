@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""一键发布 v2.0.5 本地网页界面（纯标准库，无 tkinter）。
+"""一键发布 v2.0.6 本地网页界面（纯标准库，无 tkinter）。
 
 双击 .app → 起本地服务 127.0.0.1 随机端口 → 自动开浏览器。
 选视频路径、填标题文案话题、勾平台 → 真实检测登录态 / 预览 dry-run / 一键发布。
@@ -70,6 +70,9 @@ FLOW = {"active": False, "stage": "idle", "pending": [], "current": None,
         "done": [], "account": "wuzhongguan", "platforms": [], "post_path": None,
         "error": "", "started": 0.0, "skip": False, "cancel": False}
 FLOW_LOCK = threading.Lock()
+# 逐平台发布结果：plat -> {"status": idle/checking/login/loading/success/failed/skipped, "reason": str}
+RESULTS = {}
+RESULTS_LOCK = threading.Lock()
 STATE = {"account": "wuzhongguan", "data": {}, "updated": 0.0, "busy": False}
 STATE_LOCK = threading.Lock()
 STATE_TTL = 180
@@ -315,6 +318,18 @@ def say(line):
         del LOG_LINES[:-500]
 
 
+def results_snapshot():
+    with RESULTS_LOCK:
+        return {p: dict(v) for p, v in RESULTS.items()}
+
+
+def set_result(plat, status, reason=""):
+    with RESULTS_LOCK:
+        cur = RESULTS.get(plat, {})
+        RESULTS[plat] = {"status": status, "reason": str(reason or "")[:400],
+                         "updated": time.time(), "prev": cur.get("status", "")}
+
+
 def cli_cmd(*args):
     return [sys.executable, str(HERE / "cli.py"), *args]
 
@@ -357,6 +372,19 @@ def _pump(proc, on_exit=None):
     def worker():
         try:
             for line in proc.stdout:
+                line = str(line).rstrip("\n")
+                if line.startswith("@@WZG_PROGRESS@@"):
+                    try:
+                        ev = json.loads(line[len("@@WZG_PROGRESS@@"):])
+                        p = ev.get("platform")
+                        if p in PLAT_CN:
+                            if ev.get("event") == "start":
+                                set_result(p, "loading", "发布中…")
+                            elif ev.get("event") == "done":
+                                set_result(p, ev.get("status", "success"), ev.get("reason", ""))
+                    except Exception:
+                        pass
+                    continue
                 say(strip_qr_noise(line))
             proc.wait()
             say(f"[结束] exit {proc.returncode}")
@@ -452,6 +480,7 @@ def flow_snapshot():
         d = dict(FLOW)
     for k in ("pending", "done", "platforms"):
         d[k] = list(d.get(k) or [])
+    d["results"] = results_snapshot()
     return d
 
 
@@ -537,6 +566,11 @@ def start_publish_flow(account, plats, post_path):
                     done=[], account=account, platforms=list(plats),
                     post_path=str(post_path), error="", started=time.time(),
                     skip=False, cancel=False)
+    with RESULTS_LOCK:
+        RESULTS.clear()
+        for p in plats:
+            RESULTS[p] = {"status": "checking", "reason": "检测登录态中…",
+                          "updated": time.time(), "prev": ""}
     threading.Thread(target=flow_worker, args=(account, list(plats), str(post_path)),
                      daemon=True).start()
     return True
@@ -544,7 +578,7 @@ def start_publish_flow(account, plats, post_path):
 
 def run_publish(account, plats, post_path):
     cmd = cli_cmd("publish", str(post_path), "--account", account,
-                  "--platforms", ",".join(plats), "--execute")
+                  "--platforms", ",".join(plats), "--execute", "--progress")
     say("[一键发布] 登录态就绪，开始真实发布…")
     spawn(cmd, kind="publish")
     while True:
@@ -568,8 +602,15 @@ def flow_worker(account, plats, post_path):
             # 与 publish.check_login 一致，交给发布器按 cookie 尝试。
             if res["state"] == "invalid":
                 need.append(p)
+                set_result(p, "login", "待扫码登录（登录态已失效）")
+            else:
+                set_result(p, "checking", "登录态可用，等待发布" if res["ok"] else f"检测异常（{res['detail'][:80]}），将按 cookie 尝试")
         with FLOW_LOCK:
             if FLOW.get("cancel"):
+                with RESULTS_LOCK:
+                    for r in RESULTS.values():
+                        if r["status"] in ("checking", "login", "loading"):
+                            r["status"], r["reason"] = "failed", "已取消"
                 return
             FLOW["pending"] = list(need)
             FLOW["stage"] = "need_login" if need else "publishing"
@@ -581,6 +622,10 @@ def flow_worker(account, plats, post_path):
                 with FLOW_LOCK:
                     if FLOW.get("cancel"):
                         kill_all_logins()
+                        with RESULTS_LOCK:
+                            for r in RESULTS.values():
+                                if r["status"] in ("checking", "login", "loading"):
+                                    r["status"], r["reason"] = "failed", "已取消"
                         return
                 f = cookie_path(p, account)
                 before_map[p] = f.stat().st_mtime if f.exists() else 0.0
@@ -595,19 +640,41 @@ def flow_worker(account, plats, post_path):
                 skip = FLOW.get("skip")
             if skip:
                 say("[一键发布] 已跳过剩余扫码，直接尝试发布（失效平台会被发布器拦下）")
+                with RESULTS_LOCK:
+                    for p in plats:
+                        if RESULTS.get(p, {}).get("status") == "login":
+                            RESULTS[p]["reason"] = "跳过扫码，直接尝试发布"
         with FLOW_LOCK:
             if FLOW.get("cancel"):
+                with RESULTS_LOCK:
+                    for r in RESULTS.values():
+                        if r["status"] in ("checking", "login", "loading"):
+                            r["status"], r["reason"] = "failed", "已取消"
                 return
             FLOW["pending"] = []
             FLOW["current"] = None
             FLOW["stage"] = "publishing"
+        with RESULTS_LOCK:
+            for p in plats:
+                if RESULTS.get(p, {}).get("status") not in ("success", "failed", "skipped"):
+                    RESULTS[p] = {"status": "loading", "reason": "发布中…",
+                                  "updated": time.time(), "prev": ""}
         run_publish(account, plats, post_path)
+        with RESULTS_LOCK:
+            for p in plats:
+                r = RESULTS.get(p)
+                if r and r["status"] == "loading":
+                    r["status"], r["reason"] = "failed", "发布进程已结束，未收到该平台结果"
         with FLOW_LOCK:
             FLOW["stage"] = "done"
             FLOW["active"] = False
-        say("[一键发布] 发布流程结束，结果见上方日志")
+        say("[一键发布] 发布流程结束，逐平台结果见上方「发布结果」")
     except Exception as e:
         say(f"[一键发布出错] {e}")
+        with RESULTS_LOCK:
+            for r in RESULTS.values():
+                if r["status"] in ("checking", "login", "loading"):
+                    r["status"], r["reason"] = "failed", f"流程出错：{str(e)[:120]}"
         with FLOW_LOCK:
             FLOW["stage"] = "error"
             FLOW["error"] = str(e)[:200]
@@ -615,7 +682,7 @@ def flow_worker(account, plats, post_path):
 
 
 PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<title>一键发布 v2.0.5</title><style>
+<title>一键发布 v2.0.6</title><style>
 body{font-family:-apple-system,sans-serif;background:#101418;color:#e8edf2;margin:0;padding:24px}
 .card{max-width:760px;margin:auto;background:#1a2129;border-radius:16px;padding:24px}
 h1{font-size:22px;margin:0 0 4px}.sub{color:#93a3b5;font-size:13px;margin-bottom:16px}
@@ -628,9 +695,16 @@ input,textarea{width:100%;box-sizing:border-box;background:#0d1117;color:#e8edf2
 .btns{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap}
 button{border:0;border-radius:10px;padding:12px 18px;font-size:15px;cursor:pointer;background:#2b3644;color:#e8edf2}
 button.go{background:#0a84ff;color:#fff;font-weight:700}
-pre{background:#0d1117;border:1px solid #303a46;border-radius:10px;padding:14px;height:260px;overflow:auto;white-space:pre-wrap;font-size:13px}
+.results{background:#0d1117;border:1px solid #303a46;border-radius:10px;overflow:hidden}
+.rrow{display:flex;align-items:center;gap:12px;padding:11px 14px;border-bottom:1px solid #202a34;font-size:14px}
+.rrow:last-child{border-bottom:0}
+.rname{width:84px;font-weight:700;flex:none}
+.rstatus{width:112px;flex:none;display:flex;align-items:center;gap:6px;font-weight:700}
+.rreason{color:#93a3b5;font-size:13px;flex:1;word-break:break-word}
+.spin{width:13px;height:13px;border:2px solid #303a46;border-top-color:#0a84ff;border-radius:50%;display:inline-block;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 </style></head><body><div class="card">
-<h1>一键发布 v2.0.5</h1><div class="sub">已预填当前文案，点开即可一键发布 · 登录态真实校验 · 未登录先扫码 · 逐个平台发，失败隔离</div>
+<h1>一键发布 v2.0.6</h1><div class="sub">已预填当前文案，点开即可一键发布 · 登录态真实校验 · 未登录先扫码 · 逐个平台发，失败隔离</div>
 <div id="states" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"></div>
 <div id="loginqueue" style="display:none;background:#2a2113;border:1px solid #ffd60a;border-radius:12px;padding:14px;margin-bottom:12px">
 <div id="lqtitle" style="color:#ffd60a;font-size:16px;font-weight:800;margin-bottom:8px"></div>
@@ -669,8 +743,8 @@ __PLATS__
 <button type="button" onclick="act('dry')">② 预览命令</button>
 <button type="button" class="go" onclick="if(confirm('确认一键发布？\\n会先真校验所选平台登录态；需要扫码的平台会显示在本页面二维码区，逐个扫码完成后自动真实发布。'))act('go')">③ 一键发布（检测+扫码+真发）</button>
 </div></form>
-<label>日志</label><pre id="log">就绪。首次使用先检测登录态，没装 sau 会如实报错。</pre>
-<div class="btns"><button type="button" onclick="clearLog()">清除日志</button></div>
+<label>发布结果</label>
+<div id="resulttable" class="results"><div class="rrow" style="color:#93a3b5">点「③ 一键发布」后，这里逐行显示每个平台的发布状态与结果</div></div>
 </div>
 <div id="covermodal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:99;align-items:center;justify-content:center" onclick="if(event.target===this)closeCover()">
 <div style="background:#1a2129;padding:16px;border-radius:14px;max-width:92vw;max-height:92vh;overflow:auto;text-align:center">
@@ -698,10 +772,6 @@ async function postAct(fd){
 async function act(a){
  const fd=new FormData(document.getElementById('f')); fd.set('action',a);
  await postAct(fd);
-}
-async function clearLog(){
- const fd=new FormData(); fd.set('action','clearlog');
- if(await postAct(fd)) document.getElementById('log').textContent='日志已清除。';
 }
 async function pickFile(kind){
  const r=await fetch('/pick?kind='+encodeURIComponent(kind));const d=await r.json();
@@ -736,10 +806,27 @@ function closeCover(){
  const img=document.getElementById('coverimg');
  img.onerror=null; img.src='';
 }
-setInterval(async()=>{const r=await fetch('/log');const t=await r.text();
- const el=document.getElementById('log'); if(el.textContent!==t){el.textContent=t;el.scrollTop=el.scrollHeight;}},800);
-
 const PLAT_CN={douyin:'抖音',kuaishou:'快手',xiaohongshu:'小红书',bilibili:'B站',tencent:'视频号'};
+const RESULT_UI={idle:['待发布','#8e8e93'],checking:['检测中…','#8e8e93'],login:['待扫码登录','#ffd60a'],
+ loading:['发布中…','#0a84ff'],success:['发布成功','#30d158'],failed:['发布失败','#ff453a'],skipped:['已跳过','#ffd60a']};
+function renderResults(fl){
+ const el=document.getElementById('resulttable');
+ const order=Object.keys(PLAT_CN);
+ let rows=fl.results&&Object.keys(fl.results).length
+  ? Object.entries(fl.results).sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0]))
+  : (fl.platforms||[]).map(p=>[p,{status:'idle',reason:''}]);
+ if(!rows.length){
+  el.innerHTML='<div class="rrow" style="color:#93a3b5">点「③ 一键发布」后，这里逐行显示每个平台的发布状态与结果</div>';
+  return;
+ }
+ el.innerHTML=rows.map(([p,r])=>{
+  const [label,color]=RESULT_UI[r.status]||RESULT_UI.idle;
+  const icon=r.status==='loading'?'<span class="spin"></span>':(r.status==='success'?'✓':(r.status==='failed'?'✕':''));
+  const reason=String(r.reason||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return `<div class="rrow"><span class="rname">${PLAT_CN[p]||p}</span><span class="rstatus" style="color:${color}">${icon}${label}</span><span class="rreason">${reason}</span></div>`;
+ }).join('');
+}
+
 const STATE_UI={valid:['✅有效','#30d158'],'stale-check':['⚠️可尝试','#ffd60a'],invalid:['❌已失效','#ff453a'],unknown:['⚠️检测异常','#ffd60a'],checking:['⏳检测中','#8e8e93'],paused:['⏸稍后检测','#8e8e93']};
 let qrPlat=null, qrBorn=0, lastFlowPlat=null, lastGridSig='', qrTick=0;
 function renderQRGrid(plats, doneSet, acc){
@@ -786,6 +873,7 @@ async function pollState(){
   const acc=encodeURIComponent(document.querySelector('[name=account]').value||'wuzhongguan');
   const [fr,sr]=await Promise.all([fetch('/flow'),fetch('/status?account='+acc)]);
   const fl=await fr.json(), d=await sr.json();
+  renderResults(fl);
   const pending=new Set(fl.pending||[]), done=new Set(fl.done||[]);
   document.getElementById('states').innerHTML=Object.entries(d).map(([p,v])=>{
    const [label,color]=STATE_UI[v.state]||STATE_UI.unknown;
@@ -833,7 +921,7 @@ setInterval(pollState,1500); pollState();
 
 
 QR_PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<title>扫码登录 · 一键发布 v2.0.5</title><style>
+<title>扫码登录 · 一键发布 v2.0.6</title><style>
 body{font-family:-apple-system,sans-serif;background:#f2f4f7;color:#18212b;margin:0;padding:28px;text-align:center}
 .card{max-width:460px;margin:auto;background:#fff;border-radius:18px;padding:28px;box-shadow:0 8px 30px rgba(0,0,0,.08)}
 h1{font-size:22px;margin:0 0 6px}.tip{color:#5a6a7a;font-size:14px;margin-bottom:18px}
@@ -892,6 +980,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/flow":
             self._send(json.dumps(flow_snapshot(), ensure_ascii=False),
+                       "application/json; charset=utf-8")
+        elif self.path == "/results":
+            self._send(json.dumps(results_snapshot(), ensure_ascii=False),
                        "application/json; charset=utf-8")
         elif self.path.startswith("/status"):
             qs = parse_qs(urlparse(self.path).query)
@@ -1036,6 +1127,10 @@ class H(BaseHTTPRequestHandler):
                 FLOW["stage"] = "idle"
                 FLOW["current"] = None
                 FLOW["pending"] = []
+            with RESULTS_LOCK:
+                for r in RESULTS.values():
+                    if r["status"] in ("checking", "login", "loading"):
+                        r["status"], r["reason"] = "failed", "已取消"
             kill_all_logins()
             with LOCK:
                 proc = JOB["proc"] if JOB["kind"] == "login" else None
@@ -1118,7 +1213,7 @@ def keepalive_daemon():
 
 
 def main():
-    say("一键发布 v2.0.5 网页界面已启动（真实登录校验+真实二维码+发布前自动登录）")
+    say("一键发布 v2.0.6 网页界面已启动（真实登录校验+真实二维码+逐平台发布结果）")
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", 18765), H)
     except OSError:
