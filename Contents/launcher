@@ -1,0 +1,32 @@
+#!/bin/bash
+# 一键五发 Mac 启动器：找 python3 跑本地网页界面（无 tkinter）；带子命令时走 CLI
+set -u
+HERE="$(cd "$(dirname "$0")/../Resources" && pwd)"
+LOG="$HOME/Library/Logs/WuzhongguanPublish.log"
+mkdir -p "$(dirname "$LOG")" "$HOME/Library/Application Support/WuzhongguanPublish" 2>/dev/null
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+find_py() {
+  local cands=()
+  [ -n "${WZG_PYTHON:-}" ] && cands+=("$WZG_PYTHON")
+  cands+=(/opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)" /usr/bin/python3)
+  local p
+  for p in "${cands[@]}"; do
+    [ -n "$p" ] && [ -x "$p" ] || continue
+    # 跳过 CLT stub：没装 CLT 时 /usr/bin/python3 会弹安装框，先探活
+    if [ "$(uname)" = "Darwin" ] && [ "$p" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then continue; fi
+    if "$p" -c "import sys; assert sys.version_info>=(3,10)" >/dev/null 2>&1; then
+      echo "$p"; return 0
+    fi
+  done
+  return 1
+}
+PY="$(find_py)" || {
+  MSG="没找到 Python 3.10+。请到 python.org 下载安装 Python 3.12 后再打开一键五发。"
+  echo "$(date) $MSG" >> "$LOG"
+  [ "$(uname)" = "Darwin" ] && osascript -e "display dialog \"$MSG\" buttons {\"知道了\"} default button 1 with title \"一键五发\"" >/dev/null 2>&1
+  echo "$MSG" >&2; exit 3
+}
+echo "$(date) python=$PY args=$*" >> "$LOG"
+cd "$HOME" || exit 1
+if [ $# -gt 0 ]; then exec "$PY" "$HERE/main.py" "$@"; fi
+exec "$PY" "$HERE/main.py" >>"$LOG" 2>&1
