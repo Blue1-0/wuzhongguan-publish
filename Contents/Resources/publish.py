@@ -185,8 +185,11 @@ def build_cmd(platform: str, post: dict, account: str, base: Path) -> list[str]:
         cmd += ["--schedule", post["schedule"]]
     if platform != "bilibili":
         cmd += ["--headed"]  # 有头发布：短信验证码弹窗可见可填（2026-12-24实测无头卡死）
-    if platform == "douyin" and post.get("ai_declaration", False):
-        cmd += ["--declaration", "内容由AI生成"]
+    if platform == "douyin":
+        # sau 上传器在未传 --declaration 时会默认强制选「内容由AI生成」；
+        # 默认显式选「无需添加自主声明」（即原创/不打 AI 标），仅 ai_declaration=True 才标 AI。
+        decl = "内容由AI生成" if post.get("ai_declaration", False) else "无需添加自主声明"
+        cmd += ["--declaration", decl]
     return cmd
 
 

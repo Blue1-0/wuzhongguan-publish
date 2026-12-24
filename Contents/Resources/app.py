@@ -92,7 +92,7 @@ class App:
             "tags": [t.strip().lstrip("#") for t in
                      self.tags.get().replace("，", ",").split(",") if t.strip()],
             "schedule": None,
-            "ai_declaration": True,
+            "ai_declaration": False,
         }
         path = HERE / "post.current.json"
         path.write_text(json.dumps(post, ensure_ascii=False, indent=2), encoding="utf-8")
