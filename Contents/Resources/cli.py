@@ -30,6 +30,11 @@ import publish as core  # noqa: E402
 import setup_sau  # noqa: E402
 
 VERSION = "2.0.5"
+# 清掉外部注入的 PYTHONPATH shim，保证 sau/pip 等子进程不会因 sitecustomize 崩溃
+os.environ.pop("PYTHONPATH", None)
+os.environ.pop("PYTHONSTARTUP", None)
+os.environ["PYTHONIOENCODING"] = "utf-8"
+os.environ["PYTHONUTF8"] = "1"
 APP_HOME = setup_sau.app_home()
 for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding="utf-8", errors="replace")

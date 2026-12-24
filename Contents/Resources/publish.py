@@ -56,12 +56,23 @@ def cookie_file(platform: str, account: str) -> Path:
     return app_home() / "social-auto-upload" / "cookies" / f"{platform}_{account}.json"
 
 
+def clean_env() -> dict:
+    """去掉外部注入的 PYTHONPATH shim，避免 sau/pip 子进程 import 时崩溃。"""
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONSTARTUP", None)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
 def run_with_timeout(cmd: list[str], timeout: int = 600) -> int:
     """流式输出+看门狗线程超时杀进程组（无输出卡死也能杀）。超时返回124。"""
     import threading
     kw = {"start_new_session": True} if os.name == "posix" else {}
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", **kw)
+                            text=True, encoding="utf-8", errors="replace",
+                            env=clean_env(), **kw)
     killed = []
     def watchdog():
         if proc.poll() is None:
@@ -129,7 +140,7 @@ def check_login(platform: str, account: str) -> str:
         return "unknown"
     try:
         r = subprocess.run(["sau", platform, "check", "--account", account],
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, env=clean_env())
     except (subprocess.TimeoutExpired, OSError):
         return "unknown"
     out = (r.stdout + r.stderr).lower()
