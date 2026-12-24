@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""一键五发 v2 图形界面（tkinter，零依赖，Mac/Windows 双击启动）。
+"""一键发布 v2 图形界面（tkinter，零依赖，Mac/Windows 双击启动）。
 
-选视频、填标题文案话题、勾平台 → 先 dry-run 看命令 → 一键五发。
+选视频、填标题文案话题、勾平台 → 先 dry-run 看命令 → 一键发布。
 也可一键检测五平台登录态是否过期。
 """
 import json
@@ -26,7 +26,7 @@ PLATFORMS = [("douyin", "抖音"), ("kuaishou", "快手"), ("xiaohongshu", "小�
 
 class App:
     def __init__(self, root: Tk):
-        root.title("一键五发 v2 · 登录态只存本机")
+        root.title("一键发布 v2 · 登录态只存本机")
         root.geometry("720x640")
         self.video = StringVar()
         self.cover = StringVar()
@@ -63,7 +63,7 @@ class App:
         f = Frame(root); f.pack(padx=12, pady=6)
         Button(f, text="① 检测登录态", command=self.check_login).pack(side="left", padx=4)
         Button(f, text="② 预览命令(dry-run)", command=lambda: self.run(False)).pack(side="left", padx=4)
-        Button(f, text="③ 一键五发", command=self.confirm_publish).pack(side="left", padx=4)
+        Button(f, text="③ 一键发布", command=self.confirm_publish).pack(side="left", padx=4)
 
         self.log = Text(root, height=18)
         self.log.pack(fill=BOTH, expand=True, padx=12, pady=8)

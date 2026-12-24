@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""一键五发 v2.0.5 本地网页界面（纯标准库，无 tkinter）。
+"""一键发布 v2.0.5 本地网页界面（纯标准库，无 tkinter）。
 
 双击 .app → 起本地服务 127.0.0.1 随机端口 → 自动开浏览器。
-选视频路径、填标题文案话题、勾平台 → 真实检测登录态 / 预览 dry-run / 一键五发。
+选视频路径、填标题文案话题、勾平台 → 真实检测登录态 / 预览 dry-run / 一键发布。
 一键发布前逐平台真校验，未登录/失效先拉起真实二维码登录，完成后再真发。
 只绑 127.0.0.1，不对外暴露。
 """
@@ -128,15 +128,25 @@ def pick_path(kind="video"):
 
 
 def current_post_defaults():
-    """用当前文案包里的视频/封面路径预填表单，避免每次手打。"""
+    """用当前文案包完整预填表单（视频/封面/标题/简介/话题），点开即可一键发布。"""
+    defaults = {"video": "", "cover": "", "title": "", "desc": "",
+                "tags": "可爱,动画,雾中观,雾龙,雾蛙", "account": "wuzhongguan"}
     try:
         p = APP_HOME / "post.current.json"
         if p.exists():
             d = json.loads(p.read_text(encoding="utf-8"))
-            return str(d.get("file") or ""), str(d.get("cover") or "")
+            defaults.update({
+                "video": str(d.get("file") or ""),
+                "cover": str(d.get("cover") or ""),
+                "title": str(d.get("title") or ""),
+                "desc": str(d.get("desc") or ""),
+                "tags": ",".join(str(t).lstrip("#") for t in (d.get("tags") or []))
+                        if d.get("tags") else defaults["tags"],
+                "account": str(d.get("account") or "wuzhongguan"),
+            })
     except Exception:
         pass
-    return "", ""
+    return defaults
 
 
 def strip_qr_noise(text):
@@ -485,7 +495,7 @@ def start_publish_flow(account, plats, post_path):
 def run_publish(account, plats, post_path):
     cmd = cli_cmd("publish", str(post_path), "--account", account,
                   "--platforms", ",".join(plats), "--execute")
-    say("[一键五发] 登录态就绪，开始真实发布…")
+    say("[一键发布] 登录态就绪，开始真实发布…")
     spawn(cmd, kind="publish")
     while True:
         with LOCK:
@@ -497,7 +507,7 @@ def run_publish(account, plats, post_path):
 
 def flow_worker(account, plats, post_path):
     try:
-        say("[一键五发] 第 1 步：真实检测所选平台登录态…")
+        say("[一键发布] 第 1 步：真实检测所选平台登录态…")
         need = []
         for p in plats:
             res = probe_one(p, PLAT_CN[p], account)
@@ -537,7 +547,7 @@ def flow_worker(account, plats, post_path):
                 FLOW["current"] = None
                 skip = FLOW["skip"]
             if skip:
-                say("[一键五发] 已跳过剩余扫码，直接尝试发布（失效平台会被发布器拦下）")
+                say("[一键发布] 已跳过剩余扫码，直接尝试发布（失效平台会被发布器拦下）")
         with FLOW_LOCK:
             if FLOW.get("cancel"):
                 return
@@ -548,9 +558,9 @@ def flow_worker(account, plats, post_path):
         with FLOW_LOCK:
             FLOW["stage"] = "done"
             FLOW["active"] = False
-        say("[一键五发] 发布流程结束，结果见上方日志")
+        say("[一键发布] 发布流程结束，结果见上方日志")
     except Exception as e:
-        say(f"[一键五发出错] {e}")
+        say(f"[一键发布出错] {e}")
         with FLOW_LOCK:
             FLOW["stage"] = "error"
             FLOW["error"] = str(e)[:200]
@@ -558,7 +568,7 @@ def flow_worker(account, plats, post_path):
 
 
 PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<title>一键五发 v2.0.5</title><style>
+<title>一键发布 v2.0.5</title><style>
 body{font-family:-apple-system,sans-serif;background:#101418;color:#e8edf2;margin:0;padding:24px}
 .card{max-width:760px;margin:auto;background:#1a2129;border-radius:16px;padding:24px}
 h1{font-size:22px;margin:0 0 4px}.sub{color:#93a3b5;font-size:13px;margin-bottom:16px}
@@ -573,7 +583,7 @@ button{border:0;border-radius:10px;padding:12px 18px;font-size:15px;cursor:point
 button.go{background:#0a84ff;color:#fff;font-weight:700}
 pre{background:#0d1117;border:1px solid #303a46;border-radius:10px;padding:14px;height:260px;overflow:auto;white-space:pre-wrap;font-size:13px}
 </style></head><body><div class="card">
-<h1>一键五发 v2.0.5</h1><div class="sub">登录态真实校验 · 未登录先扫码 · 逐个平台发，失败隔离</div>
+<h1>一键发布 v2.0.5</h1><div class="sub">已预填当前文案，点开即可一键发布 · 登录态真实校验 · 未登录先扫码 · 逐个平台发，失败隔离</div>
 <div id="states" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"></div>
 <div id="loginqueue" style="display:none;background:#2a2113;border:1px solid #ffd60a;border-radius:12px;padding:14px;margin-bottom:12px">
 <div id="lqtitle" style="color:#ffd60a;font-size:16px;font-weight:800;margin-bottom:8px"></div>
@@ -599,10 +609,10 @@ pre{background:#0d1117;border:1px solid #303a46;border-radius:10px;padding:14px;
 <button type="button" onclick="pickFile('cover')">选择封面…</button>
 <button type="button" onclick="previewCover()">预览封面…</button></div>
 <div class="hint" id="hint-cover"></div>
-<label>标题</label><input name="title" placeholder="标题写这里">
-<label>简介</label><textarea name="desc" rows="3"></textarea>
-<label>话题（逗号分隔）</label><input name="tags" value="可爱,动画,雾中观,雾龙,雾蛙">
-<label>账号名</label><input name="account" value="wuzhongguan">
+<label>标题</label><input name="title" value="__TITLE__" placeholder="标题写这里">
+<label>简介</label><textarea name="desc" rows="3">__DESC__</textarea>
+<label>话题（逗号分隔）</label><input name="tags" value="__TAGS__">
+<label>账号名</label><input name="account" value="__ACCOUNT__">
 <label>发布到</label><div class="plats">
 __PLATS__
 </div>
@@ -610,7 +620,7 @@ __PLATS__
 <button type="button" onclick="act('check')">① 检测登录态</button>
 <button type="button" onclick="act('keepalive')">保活续期</button>
 <button type="button" onclick="act('dry')">② 预览命令</button>
-<button type="button" class="go" onclick="if(confirm('确认一键五发？\n会先真校验所选平台登录态；需要扫码的平台会显示在页面上方并按顺序弹出浏览器扫码页，逐个扫码完成后自动真实发布。'))act('go')">③ 一键五发（检测+扫码+真发）</button>
+<button type="button" class="go" onclick="if(confirm('确认一键发布？\n会先真校验所选平台登录态；需要扫码的平台会显示在页面上方并按顺序弹出浏览器扫码页，逐个扫码完成后自动真实发布。'))act('go')">③ 一键发布（检测+扫码+真发）</button>
 </div></form>
 <label>日志</label><pre id="log">就绪。首次使用先检测登录态，没装 sau 会如实报错。</pre>
 <div class="btns"><button type="button" onclick="clearLog()">清除日志</button></div>
@@ -739,7 +749,7 @@ setInterval(pollState,1500); pollState();
 
 
 QR_PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<title>扫码登录 · 一键五发 v2.0.5</title><style>
+<title>扫码登录 · 一键发布 v2.0.5</title><style>
 body{font-family:-apple-system,sans-serif;background:#f2f4f7;color:#18212b;margin:0;padding:28px;text-align:center}
 .card{max-width:460px;margin:auto;background:#fff;border-radius:18px;padding:28px;box-shadow:0 8px 30px rgba(0,0,0,.08)}
 h1{font-size:22px;margin:0 0 6px}.tip{color:#5a6a7a;font-size:14px;margin-bottom:18px}
@@ -877,10 +887,14 @@ class H(BaseHTTPRequestHandler):
             plats = "".join(
                 f'<label><input type="checkbox" name="platforms" value="{p}" checked> {cn}</label>'
                 for p, cn in PLATFORMS)
-            vdef, cdef = current_post_defaults()
+            d = current_post_defaults()
             page = (PAGE.replace("__PLATS__", plats)
-                        .replace("__VIDEO__", html.escape(vdef, quote=True))
-                        .replace("__COVER__", html.escape(cdef, quote=True))
+                        .replace("__VIDEO__", html.escape(d["video"], quote=True))
+                        .replace("__COVER__", html.escape(d["cover"], quote=True))
+                        .replace("__TITLE__", html.escape(d["title"], quote=True))
+                        .replace("__DESC__", html.escape(d["desc"]))
+                        .replace("__TAGS__", html.escape(d["tags"], quote=True))
+                        .replace("__ACCOUNT__", html.escape(d["account"], quote=True))
                         .replace("__TOKEN__", TOKEN))
             self._send(page, "text/html; charset=utf-8")
 
@@ -1019,7 +1033,7 @@ def keepalive_daemon():
 
 
 def main():
-    say("一键五发 v2.0.5 网页界面已启动（真实登录校验+真实二维码+发布前自动登录）")
+    say("一键发布 v2.0.5 网页界面已启动（真实登录校验+真实二维码+发布前自动登录）")
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", 18765), H)
     except OSError:
@@ -1031,7 +1045,7 @@ def main():
         (APP_HOME / "webui.url").write_text(url, encoding="utf-8")
     except Exception:
         pass
-    print(f"一键五发界面: {url}", flush=True)
+    print(f"一键发布界面: {url}", flush=True)
     if os.environ.get("WZG_NO_BROWSER") != "1":
         webbrowser.open(url)
     keepalive_daemon()

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 一键五发 Mac 启动器：找 python3 跑本地网页界面（无 tkinter）；带子命令时走 CLI
+# 一键发布 Mac 启动器：找 python3 跑本地网页界面（无 tkinter）；带子命令时走 CLI
 set -u
 HERE="$(cd "$(dirname "$0")/../Resources" && pwd)"
 LOG="$HOME/Library/Logs/WuzhongguanPublish.log"
@@ -21,9 +21,9 @@ find_py() {
   return 1
 }
 PY="$(find_py)" || {
-  MSG="没找到 Python 3.10+。请到 python.org 下载安装 Python 3.12 后再打开一键五发。"
+  MSG="没找到 Python 3.10+。请到 python.org 下载安装 Python 3.12 后再打开一键发布。"
   echo "$(date) $MSG" >> "$LOG"
-  [ "$(uname)" = "Darwin" ] && osascript -e "display dialog \"$MSG\" buttons {\"知道了\"} default button 1 with title \"一键五发\"" >/dev/null 2>&1
+  [ "$(uname)" = "Darwin" ] && osascript -e "display dialog \"$MSG\" buttons {\"知道了\"} default button 1 with title \"一键发布\"" >/dev/null 2>&1
   echo "$MSG" >&2; exit 3
 }
 echo "$(date) python=$PY args=$*" >> "$LOG"

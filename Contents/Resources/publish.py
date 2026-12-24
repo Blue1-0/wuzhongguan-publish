@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""一键五发 v1（Mac/Windows 本地跑，配合 social-auto-upload 的 sau CLI）。
+"""一键发布 v1（Mac/Windows 本地跑，配合 social-auto-upload 的 sau CLI）。
 
 定位：可单卖的本机分发工具（对标蚁小二类 SaaS），登录态只存本机 cookies/，
 不托管、不外传。也可与 AI 生产服务组合卖。
@@ -180,7 +180,7 @@ def build_cmd(platform: str, post: dict, account: str, base: Path) -> list[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="一键五发 v1（默认 dry-run）")
+    ap = argparse.ArgumentParser(description="一键发布 v1（默认 dry-run）")
     ap.add_argument("post_json", nargs="?", help="文案包 JSON，格式见 post.example.json")
     ap.add_argument("--account", default="wuzhongguan", help="sau 本地账号名")
     ap.add_argument("--platforms", default=",".join(PLATFORMS),

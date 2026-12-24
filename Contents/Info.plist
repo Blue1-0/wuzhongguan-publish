@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>一键五发</string>
+	<string>一键发布</string>
 	<key>CFBundleExecutable</key>
 	<string>launcher</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.wuzhongguan.publish2</string>
 	<key>CFBundleName</key>
-	<string>一键五发</string>
+	<string>一键发布</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
