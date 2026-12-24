@@ -607,6 +607,7 @@ __PLATS__
 </div>
 <div class="btns">
 <button type="button" onclick="act('check')">① 检测登录态</button>
+<button type="button" onclick="act('keepalive')">保活续期</button>
 <button type="button" onclick="act('dry')">② 预览命令</button>
 <button type="button" class="go" onclick="if(confirm('确认一键五发？\n会先真校验所选平台登录态；需要扫码的平台会显示在页面上方并按顺序弹出浏览器扫码页，逐个扫码完成后自动真实发布。'))act('go')">③ 一键五发（检测+扫码+真发）</button>
 </div></form>
@@ -877,6 +878,8 @@ class H(BaseHTTPRequestHandler):
             with STATE_LOCK:
                 STATE["data"], STATE["updated"], STATE["account"] = {}, 0.0, account
             refresh_states(account, force=True)
+        elif action == "keepalive":
+            run_keepalive(account, manual=True)
         elif action == "skip_login":
             with FLOW_LOCK:
                 FLOW["skip"] = True
@@ -920,6 +923,54 @@ class H(BaseHTTPRequestHandler):
         self._send("ok", "text/plain")
 
 
+def run_keepalive(account, manual=False):
+    """后台静默跑保活：校验通过即写回续期 cookie，不发布、不删失效 cookie。"""
+    sau = setup_sau.sau_path()
+    if not sau:
+        say("[保活] sau 引擎未安装")
+        return
+    py = Path(sau).parent / "python"
+    script = HERE / "keepalive.py"
+    if not py.exists() or not script.exists():
+        say("[保活] 缺少保活脚本或 sau 虚拟环境")
+        return
+    cmd = [str(py), str(script), "--account", account]
+    say("[保活] 开始静默续期有效 cookie（不发布）…")
+
+    def worker():
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=300, env=clean_env())
+            for ln in (r.stdout or "").splitlines():
+                if ln.strip():
+                    say(ln.strip())
+            if r.returncode != 0 and not (r.stdout or "").strip():
+                say(f"[保活] 结束 exit {r.returncode} {(r.stderr or '').strip()[:120]}")
+        except Exception as e:
+            say(f"[保活] 出错: {e}")
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def keepalive_daemon():
+    """服务启动后每天静默保活一次，尽量拉长登录态、减少扫码次数。"""
+    def worker():
+        time.sleep(30)
+        while True:
+            try:
+                st = APP_HOME / ".keepalive.json"
+                age = (time.time() - json.loads(st.read_text(encoding="utf-8")).get("ts", 0)
+                       if st.exists() else 1e9)
+                with LOCK:
+                    busy = JOB["proc"] is not None and JOB["proc"].poll() is None
+                if age > 86400 and not busy:
+                    run_keepalive("wuzhongguan")
+            except Exception:
+                pass
+            time.sleep(1800)
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def main():
     say("一键五发 v2.0.5 网页界面已启动（真实登录校验+真实二维码+发布前自动登录）")
     try:
@@ -936,6 +987,7 @@ def main():
     print(f"一键五发界面: {url}", flush=True)
     if os.environ.get("WZG_NO_BROWSER") != "1":
         webbrowser.open(url)
+    keepalive_daemon()
     srv.serve_forever()
 
 
