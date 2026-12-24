@@ -58,12 +58,13 @@ def _load_token():
 TOKEN = _load_token()
 SAU_ROOT = APP_HOME / "social-auto-upload"
 BASE_URL = ["http://127.0.0.1:18765/"]
-QR_SINCE = [0.0]
+QR_SINCE = {}        # 按平台记录出码起点，支持多平台并发出码互不干扰
 QR_PLATFORM = [""]
 QR_ACCOUNT = ["wuzhongguan"]
 QR_TTL = 75          # 抖音二维码一分钟量级失效（vp-publish 实测），到期自动换
 QR_AGE = [0.0]
 JOB = {"proc": None, "kind": None}
+LOGINS = {}          # plat -> 登录进程，支持 5 平台同时出小码
 # 一键发布门禁流程：预检 → 待扫码队列（全部在主界面二维码区显示）→ 自动续发
 FLOW = {"active": False, "stage": "idle", "pending": [], "current": None,
         "done": [], "account": "wuzhongguan", "platforms": [], "post_path": None,
@@ -275,7 +276,7 @@ def login_states(account):
     stale = (time.time() - updated > STATE_TTL) or files_changed
     with LOCK:
         job_running = (JOB["proc"] is not None and JOB["proc"].poll() is None
-                       and JOB["kind"] not in ("dry", None))
+                       and JOB["kind"] not in ("dry", None)) or bool(LOGINS)
     if stale and not busy:
         if job_running:
             for v in data.values():
@@ -301,7 +302,7 @@ def newest_qr(plat=None, account=None):
             mt = f.stat().st_mtime
         except OSError:
             continue
-        if mt >= QR_SINCE[0] - 5 and (best is None or mt > best.stat().st_mtime):
+        if mt >= QR_SINCE.get(plat, 0) - 5 and (best is None or mt > best.stat().st_mtime):
             best = f
     if best:
         QR_AGE[0] = time.time() - best.stat().st_mtime
@@ -343,6 +344,16 @@ def spawn(cmd, kind="job"):
         kill_proc_group(old)
         say("[换码] 已停旧登录会话（含浏览器），生成新二维码…")
 
+    def on_exit(p):
+        with LOCK:
+            if JOB["proc"] is p:
+                JOB["proc"], JOB["kind"] = None, None
+    _pump(proc, on_exit)
+    return True
+
+
+def _pump(proc, on_exit=None):
+    """后台流式收子进程日志，退出时回调清理登记。"""
     def worker():
         try:
             for line in proc.stdout:
@@ -352,11 +363,18 @@ def spawn(cmd, kind="job"):
         except Exception as e:
             say(f"[出错] {e}")
         finally:
-            with LOCK:
-                if JOB["proc"] is proc:
-                    JOB["proc"], JOB["kind"] = None, None
+            if on_exit:
+                on_exit(proc)
     threading.Thread(target=worker, daemon=True).start()
-    return True
+
+
+def kill_all_logins():
+    """收掉所有并发出码的登录会话（含各自 Chromium 子进程）。"""
+    with LOCK:
+        procs = list(LOGINS.values())
+        LOGINS.clear()
+    for proc in procs:
+        kill_proc_group(proc)
 
 
 def open_qr_page(plat, account):
@@ -373,15 +391,17 @@ def open_qr_page(plat, account):
 
 
 def start_login(plat, account, open_page=False):
-    """拉起真实扫码登录：二维码统一在主界面显示，默认不另开页面。"""
+    """拉起真实扫码登录：支持多平台并发出码，二维码统一显示在主界面小网格。"""
     if plat not in PLAT_CN:
         say(f"[登录] 未知平台 {plat}")
         return False
-    same = (QR_PLATFORM[0] == plat and QR_ACCOUNT[0] == account)
     QR_PLATFORM[0], QR_ACCOUNT[0] = plat, account
-    if not same:  # 换平台必须清掉旧码，避免扫到上一个平台的二维码
-        QR_SINCE[0] = time.time() - 5
-    QR_AGE[0] = 0.0
+    QR_SINCE[plat] = time.time() - 5
+    with LOCK:
+        old = LOGINS.pop(plat, None)
+    if old and old.poll() is None:
+        kill_proc_group(old)
+        say(f"[换码] 已停 {PLAT_CN[plat]} 旧登录会话，生成新二维码…")
     if plat == "bilibili":
         # biliup 硬要求 stdin/stdout 都是 tty，网页子进程给不了，开真终端跑
         sau = setup_sau.sau_path()
@@ -400,22 +420,28 @@ def start_login(plat, account, open_page=False):
         except Exception as e:
             say(f"[出错] 打开终端失败: {e}，请在终端手动执行 sau bilibili login --account {account}")
     else:
-        # 换平台/换码时先同步收掉旧登录会话，避免新旧二维码与浏览器互相打架
-        with LOCK:
-            old = JOB["proc"]
-            if old and old.poll() is None and JOB["kind"] == "login":
-                kill_proc_group(old)
-                JOB["proc"], JOB["kind"] = None, None
         sau = setup_sau.sau_path()
         if not sau:
             say("[登录] sau 引擎未安装，请先点「检测登录态」触发自动安装")
             return False
-        cmd = [sau, plat, "login", "--account", account]
-        if plat != "bilibili":  # bilibili login 不认 --headed
-            cmd.append("--headed")
-        # 直接起 sau：JOB 就是 sau 进程本身，取消/换码时 killpg 可连 Chromium 一起收干净
+        cmd = [sau, plat, "login", "--account", account, "--headed"]
         say(f"[扫码登录] {PLAT_CN[plat]} 正在生成真实二维码（过期自动换新）…")
-        spawn(cmd, kind="login")
+        kw = {"start_new_session": True} if os.name == "posix" else {}
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    env=clean_env(), **kw)
+        except Exception as e:
+            say(f"[出错] {e}")
+            return False
+        with LOCK:
+            LOGINS[plat] = proc
+
+        def clear(p):
+            with LOCK:
+                if LOGINS.get(plat) is p:
+                    LOGINS.pop(plat, None)
+        _pump(proc, clear)
     if open_page:
         open_qr_page(plat, account)
     return True
@@ -429,51 +455,75 @@ def flow_snapshot():
     return d
 
 
-def wait_login(plat, account, before_mtime):
-    """等当前平台扫完码：cookie 更新后跑一次真校验；码过期自动换，会话退出自动重启。"""
+def wait_logins(plats, account, before_map):
+    """同时等待所有待扫码平台：cookie 更新后真校验；每平台独立过期换码、退出重试。"""
     started = time.time()
-    qr_at = time.time()
-    before = before_mtime
-    restarts = 0
+    track = {p: {"before": before_map.get(p, 0.0), "qr_at": time.time(), "restarts": 0}
+             for p in plats}
     while time.time() - started < 600:
         with FLOW_LOCK:
-            if FLOW.get("cancel"):
+            if FLOW.get("cancel") or FLOW.get("skip"):
                 return False
-        f = cookie_path(plat, account)
-        mtime = f.stat().st_mtime if f.exists() else 0.0
-        if mtime > before + 0.5:
-            res = probe_one(plat, PLAT_CN[plat], account)
-            with STATE_LOCK:
-                STATE["data"][plat] = res
-            if res["ok"]:
-                say(f"[扫码完成] {PLAT_CN[plat]} 登录态 {res['state']} — {res['detail']}")
-                return True
-            before = mtime
-            say(f"[扫码] {PLAT_CN[plat]} cookie 已更新但校验 {res['state']}，继续等待确认…")
-        with LOCK:
-            alive = JOB["proc"] is not None and JOB["proc"].poll() is None
-        if not alive:
-            res = probe_one(plat, PLAT_CN[plat], account)
-            with STATE_LOCK:
-                STATE["data"][plat] = res
-            if res["ok"]:
-                say(f"[扫码完成] {PLAT_CN[plat]} 登录态 {res['state']}")
-                return True
-            restarts += 1
-            if restarts <= 3:
-                say(f"[重试] {PLAT_CN[plat]} 登录会话退出且未生效，第 {restarts} 次重新出码…")
-                start_login(plat, account)
-                qr_at = time.time()
-                before = f.stat().st_mtime if f.exists() else 0.0
-            else:
-                say(f"[跳过] {PLAT_CN[plat]} 多次扫码未成功，继续下一个平台")
-                return False
-        elif time.time() - qr_at > QR_TTL:
-            say(f"[换码] {PLAT_CN[plat]} 二维码超过 {QR_TTL} 秒，自动换新…")
-            start_login(plat, account)
-            qr_at = time.time()
+        if not track:
+            return True
+        for p in list(track):
+            st = track[p]
+            f = cookie_path(p, account)
+            mtime = f.stat().st_mtime if f.exists() else 0.0
+            if mtime > st["before"] + 0.5:
+                res = probe_one(p, PLAT_CN[p], account)
+                with STATE_LOCK:
+                    STATE["data"][p] = res
+                if res["ok"]:
+                    say(f"[扫码完成] {PLAT_CN[p]} 登录态 {res['state']} — {res['detail']}")
+                    with LOCK:
+                        proc = LOGINS.pop(p, None)
+                    if proc:
+                        kill_proc_group(proc)
+                    with FLOW_LOCK:
+                        if p in FLOW["pending"]:
+                            FLOW["pending"].remove(p)
+                        if p not in FLOW["done"]:
+                            FLOW["done"].append(p)
+                    del track[p]
+                    continue
+                st["before"] = mtime
+                say(f"[扫码] {PLAT_CN[p]} cookie 已更新但校验 {res['state']}，继续等待确认…")
+            with LOCK:
+                proc = LOGINS.get(p)
+            # B站登录终端由用户自行关闭，不归 LOGINS 管理
+            alive = (proc is not None and proc.poll() is None) or p == "bilibili"
+            if not alive:
+                res = probe_one(p, PLAT_CN[p], account)
+                with STATE_LOCK:
+                    STATE["data"][p] = res
+                if res["ok"]:
+                    say(f"[扫码完成] {PLAT_CN[p]} 登录态 {res['state']}")
+                    with FLOW_LOCK:
+                        if p in FLOW["pending"]:
+                            FLOW["pending"].remove(p)
+                        if p not in FLOW["done"]:
+                            FLOW["done"].append(p)
+                    del track[p]
+                    continue
+                st["restarts"] += 1
+                if st["restarts"] <= 3:
+                    say(f"[重试] {PLAT_CN[p]} 登录会话退出且未生效，第 {st['restarts']} 次重新出码…")
+                    start_login(p, account)
+                    st["qr_at"] = time.time()
+                    st["before"] = f.stat().st_mtime if f.exists() else 0.0
+                else:
+                    say(f"[跳过] {PLAT_CN[p]} 多次扫码未成功")
+                    with FLOW_LOCK:
+                        if p in FLOW["pending"]:
+                            FLOW["pending"].remove(p)
+                    del track[p]
+            elif time.time() - st["qr_at"] > QR_TTL:
+                say(f"[换码] {PLAT_CN[p]} 二维码超过 {QR_TTL} 秒，自动换新…")
+                start_login(p, account)
+                st["qr_at"] = time.time()
         time.sleep(1.5)
-    say(f"[超时] {PLAT_CN[plat]} 等待扫码超过 10 分钟")
+    say("[超时] 等待扫码超过 10 分钟")
     return False
 
 
@@ -525,27 +575,24 @@ def flow_worker(account, plats, post_path):
             FLOW["stage"] = "need_login" if need else "publishing"
         if need:
             say("[待扫码] 需要登录：" + "、".join(PLAT_CN[p] for p in need)
-                + " —— 已显示在主界面二维码区，请用对应 App 逐个扫码")
+                + " —— 小二维码已同时显示在主界面，逐个扫完自动继续真发布")
+            before_map = {}
             for p in need:
                 with FLOW_LOCK:
-                    if FLOW.get("cancel") or FLOW.get("skip"):
-                        break
-                    FLOW["current"] = p
-                f = cookie_path(p, account)
-                before = f.stat().st_mtime if f.exists() else 0.0
-                start_login(p, account)
-                ok = wait_login(p, account, before)
-                with FLOW_LOCK:
                     if FLOW.get("cancel"):
+                        kill_all_logins()
                         return
-                    if p in FLOW["pending"]:
-                        FLOW["pending"].remove(p)
-                    if ok and p not in FLOW["done"]:
-                        FLOW["done"].append(p)
-                    FLOW["current"] = None
+                f = cookie_path(p, account)
+                before_map[p] = f.stat().st_mtime if f.exists() else 0.0
+                start_login(p, account)
+                time.sleep(0.4)  # 错峰启动，避免多个 Chromium 同时抢资源
+            with FLOW_LOCK:
+                FLOW["current"] = need[0]
+            wait_logins(need, account, before_map)
+            kill_all_logins()
             with FLOW_LOCK:
                 FLOW["current"] = None
-                skip = FLOW["skip"]
+                skip = FLOW.get("skip")
             if skip:
                 say("[一键发布] 已跳过剩余扫码，直接尝试发布（失效平台会被发布器拦下）")
         with FLOW_LOCK:
@@ -595,10 +642,10 @@ pre{background:#0d1117;border:1px solid #303a46;border-radius:10px;padding:14px;
 <button type="button" onclick="act('skip_login')">跳过扫码直接发布</button>
 <button type="button" onclick="act('cancel_flow')">取消流程</button>
 </div></div>
-<div id="qrbox" style="display:none;text-align:center;margin-bottom:12px;background:#2a2113;border:1px solid #ffd60a;border-radius:12px;padding:16px">
-<div style="color:#ffd60a;font-size:20px;font-weight:800;margin-bottom:8px" id="qrtip">请用对应 App 扫码登录</div>
-<img id="qrimg" style="width:300px;height:300px;background:#fff;border-radius:12px;padding:8px">
-<div style="margin-top:8px;font-size:13px"><a href="#" onclick="openQRPage();return false" style="color:#0a84ff">需要大图？打开独立页</a> · <a href="#" id="lnk-renew" onclick="renewQR();return false" style="color:#ffd60a">换一张二维码</a></div></div>
+<div id="qrbox" style="display:none;text-align:center;margin-bottom:12px;background:#2a2113;border:1px solid #ffd60a;border-radius:12px;padding:12px">
+<div style="color:#ffd60a;font-size:15px;font-weight:800;margin-bottom:8px" id="qrtip">请用对应 App 扫码登录</div>
+<div id="qrgrid" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center"></div>
+<div style="margin-top:8px;font-size:12px"><a href="#" onclick="openQRPage();return false" style="color:#0a84ff">需要大图？打开独立页</a> · <a href="#" id="lnk-renew" onclick="renewQR();return false" style="color:#ffd60a">换一张二维码</a></div></div>
 <form id="f">
 <label>视频文件（点「选择视频…」弹系统文件框，也可手动填完整路径）</label>
 <div class="pathrow"><input name="video" value="__VIDEO__" placeholder="/Users/你/Movies/成品.mp4">
@@ -694,7 +741,33 @@ setInterval(async()=>{const r=await fetch('/log');const t=await r.text();
 
 const PLAT_CN={douyin:'抖音',kuaishou:'快手',xiaohongshu:'小红书',bilibili:'B站',tencent:'视频号'};
 const STATE_UI={valid:['✅有效','#30d158'],'stale-check':['⚠️可尝试','#ffd60a'],invalid:['❌已失效','#ff453a'],unknown:['⚠️检测异常','#ffd60a'],checking:['⏳检测中','#8e8e93'],paused:['⏸稍后检测','#8e8e93']};
-let qrPlat=null, qrBorn=0, lastFlowPlat=null;
+let qrPlat=null, qrBorn=0, lastFlowPlat=null, lastGridSig='', qrTick=0;
+function renderQRGrid(plats, doneSet, acc){
+ const grid=document.getElementById('qrgrid');
+ const sig=plats.join(',')+'|'+[...doneSet].sort().join(',');
+ if(sig!==lastGridSig){
+  lastGridSig=sig; qrTick=0;
+  grid.innerHTML=plats.map(p=>{
+   const cn=PLAT_CN[p]||p, done=doneSet.has(p);
+   return `<div style="width:132px;background:#101418;border:1px solid ${done?'#30d158':'#ffd60a'};border-radius:10px;padding:6px;text-align:center">
+    <div style="font-size:13px;font-weight:700;color:${done?'#30d158':'#ffd60a'};margin-bottom:4px">${cn}${done?' ✓':''}</div>
+    ${done?'<div style="width:116px;height:116px;line-height:116px;background:#0d1117;border-radius:6px;color:#30d158;font-size:12px">已扫码登录</div>'
+         :`<img class="qrimg" data-p="${p}" style="width:116px;height:116px;background:#fff;border-radius:6px;padding:3px;object-fit:contain" alt="${cn}二维码">`}
+    <div class="qrst" data-p="${p}" style="font-size:11px;color:#93a3b5;margin-top:3px">${done?'已就绪':'出码中…'}</div>
+   </div>`;
+  }).join('');
+ }
+ const tick=Math.floor(Date.now()/3000);
+ if(tick!==qrTick){
+  qrTick=tick;
+  grid.querySelectorAll('img.qrimg').forEach(img=>{
+   const p=img.dataset.p;
+   img.onload=()=>{const s=grid.querySelector('.qrst[data-p="'+p+'"]');if(s)s.textContent='待扫码';};
+   img.onerror=()=>{const s=grid.querySelector('.qrst[data-p="'+p+'"]');if(s)s.textContent='出码中…';};
+   img.src='/qr?platform='+encodeURIComponent(p)+'&account='+acc+'&t='+tick;
+  });
+ }
+}
 function openQRPage(){
  const p=qrPlat||'douyin', a=document.querySelector('[name=account]').value||'wuzhongguan';
  window.open('/qrpage?platform='+encodeURIComponent(p)+'&account='+encodeURIComponent(a),'_blank');
@@ -721,36 +794,38 @@ async function pollState(){
    return `<span title="${(v.detail||'').replace(/"/g,'&quot;')}" style="background:#0d1117;border:1px solid ${pending.has(p)?'#ffd60a':color};border-radius:999px;padding:6px 12px;font-size:14px">${v.cn} ${label}${tail}${badge} <a href="#" onclick="loginPlat('${p}');return false" style="color:#0a84ff">扫码登录</a></span>`;
   }).join('');
   const lq=document.getElementById('loginqueue');
-  if(fl.active && fl.stage==='need_login' && (fl.pending||[]).length){
+  const inFlowNeed=fl.active && fl.stage==='need_login' && (fl.pending||[]).length;
+  if(inFlowNeed){
+   const allQr=[...new Set([...(fl.pending||[]), ...(fl.done||[])])];
    lq.style.display='block';
-   document.getElementById('lqtitle').textContent='⚠️ 一键发布前检测到 '+fl.pending.length+' 个平台需要扫码登录';
-   document.getElementById('lqlist').innerHTML=fl.pending.map(p=>
-     `<span style="background:#101418;border:1px solid ${p===fl.current?'#ffd60a':'#6b5b35'};border-radius:999px;padding:6px 12px;font-size:14px;${p===fl.current?'font-weight:800;color:#ffd60a':''}">${PLAT_CN[p]||p}${p===fl.current?' ← 正在扫码':''}</span>`).join('');
-   document.getElementById('lqtip').textContent='请直接用对应 App 扫下方二维码，逐个扫码完成后自动继续真发布（无需另开页面）。';
+   document.getElementById('lqtitle').textContent='⚠️ 一键发布前检测到 '+fl.pending.length+' 个平台待扫码';
+   document.getElementById('lqlist').style.display='none';
+   document.getElementById('lqtip').textContent='下方小二维码已同时生成，用对应 App 逐个扫完即自动继续真发布（无需另开页面）。';
    document.getElementById('btn-renew-lq').style.display='none';
    document.getElementById('lnk-renew').style.display='none';
-   if(fl.current && fl.current!==qrPlat){ qrPlat=fl.current; qrBorn=Date.now(); }
-   if(fl.current && fl.current!==lastFlowPlat){
-    lastFlowPlat=fl.current;
+   if(fl.current){ qrPlat=fl.current; qrBorn=Date.now(); }
+   document.getElementById('qrtip').textContent='同时扫描下方二维码（每行 3 个，两行放 5 个）';
+   document.getElementById('qrbox').style.display='block';
+   renderQRGrid(allQr, new Set(fl.done||[]), acc);
+   if(!lastFlowPlat){
+    lastFlowPlat='on';
     document.getElementById('qrbox').scrollIntoView({behavior:'smooth',block:'center'});
    }
-   const cur=PLAT_CN[fl.current]||fl.current||'对应';
-   document.getElementById('qrtip').textContent=cur+'扫码登录 — 请用'+cur+' App 扫真实二维码';
-   document.getElementById('qrbox').style.display='block';
   }else{
    lq.style.display='none';
+   document.getElementById('lqlist').style.display='flex';
    document.getElementById('btn-renew-lq').style.display='';
    document.getElementById('lnk-renew').style.display='';
    if(!fl.active) lastFlowPlat=null;
+   document.getElementById('qrbox').style.display='none';
+   renderQRGrid([], new Set(), acc);
+   if(qrPlat){
+    document.getElementById('qrtip').textContent=(PLAT_CN[qrPlat]||qrPlat)+'扫码登录 — 请用对应 App 扫码';
+    document.getElementById('qrbox').style.display='block';
+    renderQRGrid([qrPlat], new Set(), acc);
+   }
   }
-  if(qrPlat && (Date.now()-qrBorn>75000) && !(d[qrPlat]&&d[qrPlat].ok) && !(fl.active&&fl.stage==='need_login')){renewQR();return;}
-  const q=await fetch('/qr?platform='+encodeURIComponent(qrPlat||'')+'&account='+acc+'&t='+Date.now());
-  if(q.ok){const b=await q.blob();
-   const el=document.getElementById('qrimg');
-   if(el.src) URL.revokeObjectURL(el.src);
-   el.src=URL.createObjectURL(b);
-   if(fl.active && fl.stage==='need_login') document.getElementById('qrbox').style.display='block';}
-  else if(q.status===410){document.getElementById('qrtip').textContent='二维码已过期，正在换新的…';if(!(fl.active&&fl.stage==='need_login'))renewQR();}
+  if(qrPlat && (Date.now()-qrBorn>75000) && !(d[qrPlat]&&d[qrPlat].ok) && !inFlowNeed){renewQR();return;}
  }catch(e){}
 }
 setInterval(pollState,1500); pollState();
@@ -961,6 +1036,7 @@ class H(BaseHTTPRequestHandler):
                 FLOW["stage"] = "idle"
                 FLOW["current"] = None
                 FLOW["pending"] = []
+            kill_all_logins()
             with LOCK:
                 proc = JOB["proc"] if JOB["kind"] == "login" else None
                 if proc:
@@ -1032,7 +1108,7 @@ def keepalive_daemon():
                 age = (time.time() - json.loads(st.read_text(encoding="utf-8")).get("ts", 0)
                        if st.exists() else 1e9)
                 with LOCK:
-                    busy = JOB["proc"] is not None and JOB["proc"].poll() is None
+                    busy = (JOB["proc"] is not None and JOB["proc"].poll() is None) or bool(LOGINS)
                 if age > 86400 and not busy:
                     run_keepalive("wuzhongguan")
             except Exception:
