@@ -28,13 +28,33 @@ import setup_sau  # noqa: E402
 PLATFORMS = [("douyin", "抖音"), ("kuaishou", "快手"), ("xiaohongshu", "小红书"),
              ("bilibili", "B站"), ("tencent", "视频号")]
 PLAT_CN = dict(PLATFORMS)
-TOKEN = secrets.token_hex(16)
 LOG_LINES = []
 LOCK = threading.RLock()
 
 
 
 APP_HOME = Path.home() / "Library/Application Support/WuzhongguanPublish"
+TOKEN_FILE = APP_HOME / ".webui.token"
+
+
+def _load_token():
+    """本机 CSRF 令牌跨服务重启保持稳定，避免旧标签页/扫码页全部被拒。"""
+    try:
+        t = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if len(t) == 32 and all(c in "0123456789abcdef" for c in t):
+            return t
+    except Exception:
+        pass
+    t = secrets.token_hex(16)
+    try:
+        APP_HOME.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(t, encoding="utf-8")
+    except Exception:
+        pass
+    return t
+
+
+TOKEN = _load_token()
 SAU_ROOT = APP_HOME / "social-auto-upload"
 BASE_URL = ["http://127.0.0.1:18765/"]
 QR_SINCE = [0.0]
@@ -531,14 +551,26 @@ __PLATS__
 <label>日志</label><pre id="log">就绪。首次使用先检测登录态，没装 sau 会如实报错。</pre>
 <div class="btns"><button type="button" onclick="clearLog()">清除日志</button></div>
 </div><script>
+async function postAct(fd){
+ fd.set('token','__TOKEN__');
+ const r=await fetch('/act',{method:'POST',body:new URLSearchParams(fd)});
+ if(r.status===403){
+  if(!sessionStorage.getItem('wzg_reloaded')){
+   sessionStorage.setItem('wzg_reloaded','1');
+   alert('本地服务已重启，页面将自动刷新');
+   location.reload();
+  }
+  return false;
+ }
+ return true;
+}
 async function act(a){
- const fd=new FormData(document.getElementById('f')); fd.set('action',a); fd.set('token','__TOKEN__');
- await fetch('/act',{method:'POST',body:new URLSearchParams(fd)});
+ const fd=new FormData(document.getElementById('f')); fd.set('action',a);
+ await postAct(fd);
 }
 async function clearLog(){
- const fd=new FormData(); fd.set('action','clearlog'); fd.set('token','__TOKEN__');
- await fetch('/act',{method:'POST',body:new URLSearchParams(fd)});
- document.getElementById('log').textContent='日志已清除。';
+ const fd=new FormData(); fd.set('action','clearlog');
+ if(await postAct(fd)) document.getElementById('log').textContent='日志已清除。';
 }
 setInterval(async()=>{const r=await fetch('/log');const t=await r.text();
  const el=document.getElementById('log'); if(el.textContent!==t){el.textContent=t;el.scrollTop=el.scrollHeight;}},800);
@@ -555,9 +587,9 @@ async function loginPlat(p,showBox=true){
  qrPlat=p; qrBorn=Date.now();
  document.getElementById('qrtip').textContent=(PLAT_CN[p]||p)+'扫码登录 — 请用'+(PLAT_CN[p]||p)+' App 扫真实二维码（过期自动换新）';
  const fd=new FormData(); fd.set('action','login'); fd.set('platform',p);
- fd.set('account',document.querySelector('[name=account]').value||'wuzhongguan'); fd.set('token','__TOKEN__');
+ fd.set('account',document.querySelector('[name=account]').value||'wuzhongguan');
  if(showBox) document.getElementById('qrbox').style.display='block';
- await fetch('/act',{method:'POST',body:new URLSearchParams(fd)});
+ await postAct(fd);
 }
 async function pollState(){
  try{
@@ -638,7 +670,14 @@ async function poll(){
 async function renew(){
  const fd=new FormData(); fd.set('action','login'); fd.set('platform','__PLAT__');
  fd.set('account','__ACC__'); fd.set('token','__TOKEN__');
- await fetch('/act',{method:'POST',body:new URLSearchParams(fd)});
+ const r=await fetch('/act',{method:'POST',body:new URLSearchParams(fd)});
+ if(r.status===403){
+  if(!sessionStorage.getItem('wzg_reloaded')){
+   sessionStorage.setItem('wzg_reloaded','1');
+   location.reload();
+  }
+  return;
+ }
  poll();
 }
 setInterval(poll,1500); poll();
@@ -716,8 +755,15 @@ class H(BaseHTTPRequestHandler):
         form = parse_qs(self.rfile.read(n).decode("utf-8"))
         get = lambda k: (form.get(k) or [""])[0].strip()
         if get("token") != TOKEN:
-            say("[拒绝] 令牌不对，非本页面请求")
-            self._send("forbidden", "text/plain"); return
+            say("[拒绝] 令牌不对，非本页面请求（页面可能已过期，刷新即可）")
+            data = b"forbidden"
+            self.send_response(403)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         action, account = get("action"), get("account") or "wuzhongguan"
         if action == "clearlog":
             with LOCK:
