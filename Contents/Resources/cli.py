@@ -329,6 +329,13 @@ def cmd_oneclick(args) -> int:
     except Exception as e:
         emit(args, {"command": "oneclick", "error": f"触发一键发布失败: {e}"})
         return 5
+    # 只打开一次主界面；各平台二维码全部显示在主界面，不再逐个弹独立页
+    if os.environ.get("WZG_NO_BROWSER") != "1":
+        import webbrowser
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
     if args.no_wait:
         emit(args, {"command": "oneclick", "url": url, "stage": "started", "platforms": plats},
              f"一键发布已触发，请按浏览器弹出的扫码页逐个扫码：{url}")
