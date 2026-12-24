@@ -45,11 +45,11 @@ def ensure_sau(log=print) -> dict:
     existing = sau_path()
     if existing:
         return {"ok": True, "sau": existing, "step": "already-installed", "error": None}
-    for tool, hint in (("git", "https://git-scm.com/downloads"),
-                       ("uv", "https://docs.astral.sh/uv/getting-started/installation/")):
-        if not shutil.which(tool):
-            return {"ok": False, "sau": None, "step": f"missing-{tool}",
-                    "error": f"缺 {tool}，先装: {hint}，装完重新运行本工具自动继续"}
+    if not shutil.which("git"):
+        return {"ok": False, "sau": None, "step": "missing-git",
+                "error": "缺 git，先装: https://git-scm.com/downloads，装完重新运行本工具自动继续"}
+    # uv 可选：没有就用系统 python3 -m venv + pip（Wen Mac 实测缺 uv，2026-12-23）
+    has_uv = bool(shutil.which("uv"))
     home = app_home(); home.mkdir(parents=True, exist_ok=True)
     repo = home / "social-auto-upload"
     lock = home / ".installing"
@@ -62,11 +62,18 @@ def ensure_sau(log=print) -> dict:
                 return {"ok": False, "sau": None, "step": "clone",
                         "error": "克隆失败（网络/代理），可重试；或手动克隆到 " + str(repo)}
         venv = repo / ".venv"
-        if not venv.exists():
-            if _run(["uv", "venv", "--python", "3.12", venv], cwd=repo, log=log):
-                return {"ok": False, "sau": None, "step": "venv", "error": "建虚拟环境失败"}
         py = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-        if _run(["uv", "pip", "install", "--python", py, "-e", "."], cwd=repo, log=log):
+        if not venv.exists():
+            cmd = (["uv", "venv", "--python", "3.12", venv] if has_uv
+                   else [sys.executable, "-m", "venv", venv])
+            if _run(cmd, cwd=repo, log=log):
+                return {"ok": False, "sau": None, "step": "venv", "error": "建虚拟环境失败"}
+        if has_uv:
+            rc = _run(["uv", "pip", "install", "--python", py, "-e", "."], cwd=repo, log=log)
+        else:
+            _run([py, "-m", "pip", "install", "--upgrade", "pip"], cwd=repo, log=log)
+            rc = _run([py, "-m", "pip", "install", "-e", "."], cwd=repo, log=log)
+        if rc:
             return {"ok": False, "sau": None, "step": "pip", "error": "依赖安装失败，可重试"}
         env = dict(os.environ)
         env.setdefault("PLAYWRIGHT_DOWNLOAD_HOST", "https://npmmirror.com/mirrors/playwright")

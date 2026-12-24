@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import publish as core  # noqa: E402
 import setup_sau  # noqa: E402
 
-VERSION = "2.0.1"
+VERSION = "2.0.4"
 for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception: pass
@@ -35,9 +35,57 @@ def emit(args, payload: dict, human: str = "") -> None:
         print(human)
 
 
+def ensure_patchright(sau: str) -> None:
+    """patchright<1.61 上传卡0%无限重试（上游已知坑）。只升一次，标记文件防重复。"""
+    marker = setup_sau.app_home() / ".patchright-161-done"
+    if marker.exists() or not sau:
+        return
+    lock = setup_sau.app_home() / ".patchright-upgrading"
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+    except FileExistsError:
+        print("patchright 升级已在另一进程进行，等待其完成…", flush=True)
+        import time as _t
+        for _ in range(120):
+            if marker.exists():
+                return
+            _t.sleep(5)
+        return
+    venv_py = Path(sau).parent / ("python.exe" if sys.platform == "win32" else "python")
+    if not venv_py.exists():
+        return
+    print("升级 patchright 到 >=1.61（修上传卡0%）…", flush=True)
+    r = subprocess.run([str(venv_py), "-m", "pip", "install", "-U",
+                        "patchright>=1.61", "playwright"],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode == 0:
+        pr = Path(sau).parent / ("patchright.exe" if sys.platform == "win32" else "patchright")
+        if pr.exists():
+            subprocess.run([str(pr), "install", "chromium"],
+                           capture_output=True, text=True, timeout=600)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("done", encoding="utf-8")
+        print("✅ patchright 已升级", flush=True)
+    else:
+        print(f"⚠️ patchright 升级失败，继续尝试发布: {r.stderr[-300:]}", flush=True)
+    lock.unlink(missing_ok=True)
+
+
 def activate_sau() -> str | None:
     sau = setup_sau.sau_path()
+    if not sau:
+        # 网页界面没有 setup 按钮：检测/发布时自动装引擎（2026-12-23 实测卡点）
+        print("发布引擎未装，自动安装中（首次约几分钟）…", flush=True)
+        r = setup_sau.ensure_sau(log=lambda s: print(s, flush=True))
+        if not r["ok"]:
+            print(f"❌ 引擎安装失败: {r['error']}", flush=True)
+            return None
+        print(f"✅ 引擎就绪: {r['sau']}", flush=True)
+        sau = setup_sau.sau_path()
     if sau:
+        ensure_patchright(sau)
         bindir = str(Path(sau).parent)
         if bindir not in os.environ.get("PATH", ""):
             os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
@@ -61,6 +109,8 @@ def cmd_setup(args) -> int:
 def cmd_login(args) -> int:
     sau = activate_sau()
     cmd = [sau or "sau", args.platform, "login", "--account", args.account]
+    if args.platform != "bilibili":  # bilibili login 不认 --headed，加了被 argparse 打回
+        cmd.append("--headed")  # 无headed二维码窗口不出现(2026-12-23实测)
     if args.dry_run or not sau:
         emit(args, {"command": "login", "platform": args.platform,
                     "account": args.account, "cmd": cmd, "executed": False,
@@ -68,7 +118,7 @@ def cmd_login(args) -> int:
              " ".join(cmd) + ("" if sau else "（sau 未装，先 setup）"))
         return 0 if sau else 3
     print(f"扫码登录 {core.PLATFORM_CN[args.platform]}（一次一个平台）…", file=sys.stderr)
-    rc = subprocess.run(cmd).returncode
+    rc = core.run_with_timeout(cmd, timeout=240)
     state = core.check_login(args.platform, args.account) if rc == 0 else "unknown"
     emit(args, {"command": "login", "platform": args.platform, "account": args.account,
                 "executed": True, "login_state": state, "exit": rc},
@@ -85,7 +135,7 @@ def cmd_check(args) -> int:
     states = {p: core.check_login(p, args.account) for p in plats}
     emit(args, {"command": "check", "account": args.account, "sau": sau, "platforms": states},
          "\n".join(f"{core.PLATFORM_CN[p]}({p}): {states[p]}" for p in plats))
-    return 0 if all(s == "valid" for s in states.values()) else 3
+    return 0 if all(s in ("valid", "stale-check") for s in states.values()) else 3
 
 
 def _publish(args, schedule: str | None) -> int:
@@ -102,6 +152,7 @@ def _publish(args, schedule: str | None) -> int:
     except json.JSONDecodeError as e:
         emit(args, {"command": "publish", "error": f"文案包 JSON 损坏: {e}"})
         return 2
+    post.setdefault("file", post.get("video"))  # 兼容 video/file 两种文案包字段
     if not post.get("file") or not post.get("title"):
         emit(args, {"command": "publish", "error": "文案包缺 file/title"})
         return 2
@@ -132,13 +183,11 @@ def _publish(args, schedule: str | None) -> int:
             if not args.skip_check and core.check_login(p, args.account) == "expired":
                 results.append({"platform": p, "status": "login-expired", "cmd": cmd,
                                 "fix": f"cli login --platform {p}"})
-                emit(args, {"command": "publish", "executed": True, "results": results})
-                return 3
-            rc = subprocess.run(cmd).returncode
+                continue  # 失败隔离：一个平台过期不堵其他平台
+            rc = core.run_with_timeout(cmd, timeout=getattr(args, "timeout", 600))
             if rc != 0:
                 results.append({"platform": p, "status": "failed", "exit": rc, "cmd": cmd})
-                emit(args, {"command": "publish", "executed": True, "results": results})
-                return 4
+                continue
             from datetime import datetime
             import platform as _pf
             entry = ledger.setdefault(key, {"title": post["title"],
@@ -158,7 +207,8 @@ def _publish(args, schedule: str | None) -> int:
     emit(args, {"command": "schedule" if schedule else "publish",
                 "executed": bool(args.execute), "schedule": schedule,
                 "post_key": key, "results": results}, human)
-    return 0
+    bad = [r for r in results if r["status"] in ("failed", "login-expired", "no-sau")]
+    return 4 if (args.execute and bad) else 0
 
 
 def cmd_status(args) -> int:
@@ -199,6 +249,7 @@ def main() -> int:
         p.add_argument("post_json"); p.add_argument("--platforms")
         p.add_argument("--execute", action="store_true"); p.add_argument("--force", action="store_true")
         p.add_argument("--skip-check", action="store_true")
+        p.add_argument("--timeout", type=int, default=600, help="单平台超时秒数")
         if name == "schedule":
             p.add_argument("--at", required=True, help='如 "2026-12-24 20:00"，建议提前>2小时')
             p.set_defaults(fn=lambda a: _publish(a, a.at))
