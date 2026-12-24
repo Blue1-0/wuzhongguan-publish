@@ -133,14 +133,16 @@ def check_login(platform: str, account: str) -> str:
     except (subprocess.TimeoutExpired, OSError):
         return "unknown"
     out = (r.stdout + r.stderr).lower()
+    has_cookie = cookie_file(platform, account).exists()
     if any(k in out for k in ("invalid", "expired", "过期", "失效", "未登录", "not logged")):
-        # 抖音无头校验撞反爬墙会误判失效（上游已改有头校验）；cookie 在盘上不拦发布
-        return "stale-check" if cookie_file(platform, account).exists() else "expired"
+        # 抖音无头校验撞反爬墙会误判失效：仅抖音在 cookie 在盘上时放行尝试；
+        # 其余平台显式报失效就是真失效，必须拦下并触发登录，不拿旧 cookie 硬发。
+        return "stale-check" if (platform == "douyin" and has_cookie) else "expired"
     if r.returncode == 0 and any(k in out for k in ("valid", "有效", "已登录")):
         return "valid"
     if r.returncode == 0:
         return "valid"
-    return "stale-check" if cookie_file(platform, account).exists() else "expired"
+    return "stale-check" if (platform == "douyin" and has_cookie) else "expired"
 
 
 def build_cmd(platform: str, post: dict, account: str, base: Path) -> list[str]:

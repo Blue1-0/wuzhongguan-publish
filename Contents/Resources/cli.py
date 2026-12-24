@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import publish as core  # noqa: E402
 import setup_sau  # noqa: E402
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception: pass
