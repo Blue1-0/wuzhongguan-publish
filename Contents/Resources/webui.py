@@ -667,7 +667,7 @@ __PLATS__
 <button type="button" onclick="act('check')">① 检测登录态</button>
 <button type="button" onclick="act('keepalive')">保活续期</button>
 <button type="button" onclick="act('dry')">② 预览命令</button>
-<button type="button" class="go" onclick="if(confirm('确认一键发布？\n会先真校验所选平台登录态；需要扫码的平台会显示在本页面二维码区，逐个扫码完成后自动真实发布。'))act('go')">③ 一键发布（检测+扫码+真发）</button>
+<button type="button" class="go" onclick="if(confirm('确认一键发布？\\n会先真校验所选平台登录态；需要扫码的平台会显示在本页面二维码区，逐个扫码完成后自动真实发布。'))act('go')">③ 一键发布（检测+扫码+真发）</button>
 </div></form>
 <label>日志</label><pre id="log">就绪。首次使用先检测登录态，没装 sau 会如实报错。</pre>
 <div class="btns"><button type="button" onclick="clearLog()">清除日志</button></div>
