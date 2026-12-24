@@ -5,6 +5,8 @@ HERE="$(cd "$(dirname "$0")/../Resources" && pwd)"
 LOG="$HOME/Library/Logs/WuzhongguanPublish.log"
 mkdir -p "$(dirname "$LOG")" "$HOME/Library/Application Support/WuzhongguanPublish" 2>/dev/null
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+# 禁止在 Resources 下生成 __pycache__，避免破坏 ad-hoc 代码签名
+export PYTHONDONTWRITEBYTECODE=1
 find_py() {
   local cands=()
   [ -n "${WZG_PYTHON:-}" ] && cands+=("$WZG_PYTHON")
