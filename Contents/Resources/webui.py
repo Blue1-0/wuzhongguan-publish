@@ -123,7 +123,7 @@ def probe_one(plat, cn, account):
     try:
         r = subprocess.run([sau, plat, "check", "--account", account],
                            capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60, env=clean_env())
+                           errors="replace", timeout=25, env=clean_env())
         out = (r.stdout or "") + (r.stderr or "")
         low = out.lower()
         if any(k in low for k in ("invalid", "expired", "过期", "失效", "未登录", "not logged")):
@@ -140,7 +140,7 @@ def probe_one(plat, cn, account):
         base.update(state=state, ok=ok,
                     detail=lines[-1][:100] if lines else f"exit {r.returncode}")
     except subprocess.TimeoutExpired:
-        base.update(state="unknown", detail="检测超时(60s)")
+        base.update(state="unknown", detail="检测超时(25s)，不强制重扫")
     except Exception as e:
         base.update(state="unknown", detail=str(e)[:100])
     return base
@@ -430,7 +430,9 @@ def flow_worker(account, plats, post_path):
             with STATE_LOCK:
                 STATE["data"][p] = res
             say(f"[预检] {PLAT_CN[p]}: {res['state']} — {res['detail']}")
-            if not res["ok"]:
+            # 只有明确失效/无 cookie 才要求扫码；检测超时或引擎异常不逼用户重扫，
+            # 与 publish.check_login 一致，交给发布器按 cookie 尝试。
+            if res["state"] == "invalid":
                 need.append(p)
         with FLOW_LOCK:
             if FLOW.get("cancel"):
@@ -551,7 +553,7 @@ function openQRPage(){
 async function renewQR(){ if(qrPlat) await loginPlat(qrPlat,false); }
 async function loginPlat(p,showBox=true){
  qrPlat=p; qrBorn=Date.now();
- document.getElementById('qrtip').textContent='📱 '+(PLAT_CN[p]||p)+'扫码登录 — 请用'+(PLAT_CN[p]||p)+' App 扫真实二维码（过期自动换新）';
+ document.getElementById('qrtip').textContent=(PLAT_CN[p]||p)+'扫码登录 — 请用'+(PLAT_CN[p]||p)+' App 扫真实二维码（过期自动换新）';
  const fd=new FormData(); fd.set('action','login'); fd.set('platform',p);
  fd.set('account',document.querySelector('[name=account]').value||'wuzhongguan'); fd.set('token','__TOKEN__');
  if(showBox) document.getElementById('qrbox').style.display='block';
@@ -578,7 +580,7 @@ async function pollState(){
    document.getElementById('lqtip').textContent='已按顺序在浏览器弹出扫码页，请用对应 App 逐个扫码；扫完自动继续真发布。';
    if(fl.current && fl.current!==qrPlat){ qrPlat=fl.current; qrBorn=Date.now(); }
    const cur=PLAT_CN[fl.current]||fl.current||'对应';
-   document.getElementById('qrtip').textContent='📱 '+cur+'扫码登录 — 请用'+cur+' App 扫真实二维码';
+   document.getElementById('qrtip').textContent=cur+'扫码登录 — 请用'+cur+' App 扫真实二维码';
    document.getElementById('qrbox').style.display='block';
   }else{
    lq.style.display='none';
