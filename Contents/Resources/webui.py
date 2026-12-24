@@ -7,6 +7,7 @@
 只绑 127.0.0.1，不对外暴露。
 """
 import glob
+import html
 import json
 import os
 import re
@@ -83,6 +84,59 @@ def clean_env():
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     return env
+
+
+LAST_DIR_FILE = APP_HOME / ".last_pick_dir"
+
+
+def _as_applescript(s):
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def pick_path(kind="video"):
+    """弹 macOS 原生文件选择框，返回真实绝对路径（浏览器 file input 拿不到绝对路径）。"""
+    if os.name != "posix" or not Path("/usr/bin/osascript").exists():
+        return "", "当前系统不支持原生文件选择框，请手动填写路径"
+    prompt, uti = ("选择视频文件", "public.movie") if kind == "video" else ("选择封面图片", "public.image")
+    loc = ""
+    try:
+        d = LAST_DIR_FILE.read_text(encoding="utf-8").strip()
+        if d and Path(d).is_dir():
+            loc = f' default location (POSIX file "{_as_applescript(d)}" as alias)'
+    except Exception:
+        pass
+    script = (f'POSIX path of (choose file with prompt "{prompt}" '
+              f'of type {{"{uti}"}}{loc})')
+    try:
+        r = subprocess.run(["/usr/bin/osascript", "-e", script],
+                           capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return "", "文件选择超时"
+    except Exception as e:
+        return "", str(e)[:160]
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        if "User canceled" in err or "-128" in err:
+            return "", ""
+        return "", err[:160]
+    path = r.stdout.strip()
+    try:
+        LAST_DIR_FILE.write_text(str(Path(path).parent), encoding="utf-8")
+    except Exception:
+        pass
+    return path, ""
+
+
+def current_post_defaults():
+    """用当前文案包里的视频/封面路径预填表单，避免每次手打。"""
+    try:
+        p = APP_HOME / "post.current.json"
+        if p.exists():
+            d = json.loads(p.read_text(encoding="utf-8"))
+            return str(d.get("file") or ""), str(d.get("cover") or "")
+    except Exception:
+        pass
+    return "", ""
 
 
 def strip_qr_noise(text):
@@ -510,6 +564,9 @@ body{font-family:-apple-system,sans-serif;background:#101418;color:#e8edf2;margi
 h1{font-size:22px;margin:0 0 4px}.sub{color:#93a3b5;font-size:13px;margin-bottom:16px}
 label{display:block;font-size:13px;color:#93a3b5;margin:12px 0 4px}
 input,textarea{width:100%;box-sizing:border-box;background:#0d1117;color:#e8edf2;border:1px solid #303a46;border-radius:8px;padding:10px;font-size:15px}
+.pathrow{display:flex;gap:8px;align-items:center}.pathrow input{flex:1;min-width:0}
+.pathrow button{white-space:nowrap;padding:10px 14px;font-size:14px;background:#2b3644}
+.hint{font-size:12px;color:#93a3b5;margin-top:4px;min-height:16px}
 .plats{display:flex;gap:16px;flex-wrap:wrap;margin-top:6px}.plats label{color:#e8edf2;font-size:15px;margin:0}
 .btns{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap}
 button{border:0;border-radius:10px;padding:12px 18px;font-size:15px;cursor:pointer;background:#2b3644;color:#e8edf2}
@@ -533,9 +590,14 @@ pre{background:#0d1117;border:1px solid #303a46;border-radius:10px;padding:14px;
 <img id="qrimg" style="width:260px;height:260px;background:#fff;border-radius:12px;padding:8px">
 <div style="margin-top:8px;font-size:13px"><a href="#" onclick="openQRPage();return false" style="color:#0a84ff">打开独立扫码页（大图）</a> · <a href="#" onclick="renewQR();return false" style="color:#ffd60a">换一张二维码</a></div></div>
 <form id="f">
-<label>视频文件路径（把视频文件拖进终端可看路径，或填完整路径）</label>
-<input name="video" placeholder="/Users/你/Movies/成品.mp4">
-<label>封面路径（可选）</label><input name="cover" placeholder="/Users/你/Movies/封面.jpg">
+<label>视频文件（点「选择视频…」弹系统文件框，也可手动填完整路径）</label>
+<div class="pathrow"><input name="video" value="__VIDEO__" placeholder="/Users/你/Movies/成品.mp4">
+<button type="button" onclick="pickFile('video')">选择视频…</button></div>
+<div class="hint" id="hint-video"></div>
+<label>封面图片（可选，点「选择封面…」或手动填路径）</label>
+<div class="pathrow"><input name="cover" value="__COVER__" placeholder="/Users/你/Movies/封面.jpg">
+<button type="button" onclick="pickFile('cover')">选择封面…</button></div>
+<div class="hint" id="hint-cover"></div>
 <label>标题</label><input name="title" placeholder="标题写这里">
 <label>简介</label><textarea name="desc" rows="3"></textarea>
 <label>话题（逗号分隔）</label><input name="tags" value="可爱,动画,雾中观,雾龙,雾蛙">
@@ -571,6 +633,23 @@ async function act(a){
 async function clearLog(){
  const fd=new FormData(); fd.set('action','clearlog');
  if(await postAct(fd)) document.getElementById('log').textContent='日志已清除。';
+}
+async function pickFile(kind){
+ const r=await fetch('/pick?kind='+encodeURIComponent(kind));const d=await r.json();
+ if(d.error){alert(d.error);return;}
+ if(d.path){document.querySelector('[name='+kind+']').value=d.path;checkFile(kind);}
+}
+async function checkFile(kind){
+ const p=document.querySelector('[name='+kind+']').value.trim();
+ const hint=document.getElementById('hint-'+kind);
+ if(!p){hint.textContent='';hint.style.color='#93a3b5';return;}
+ const r=await fetch('/fexists?path='+encodeURIComponent(p));const d=await r.json();
+ hint.textContent=d.exists?'已找到文件':'找不到文件，请重新选择或检查路径';
+ hint.style.color=d.exists?'#30d158':'#ffd60a';
+}
+for(const k of ['video','cover']){
+ document.querySelector('[name='+k+']').addEventListener('change',()=>checkFile(k));
+ checkFile(k);
 }
 setInterval(async()=>{const r=await fetch('/log');const t=await r.text();
  const el=document.getElementById('log'); if(el.textContent!==t){el.textContent=t;el.scrollTop=el.scrollHeight;}},800);
@@ -706,6 +785,17 @@ class H(BaseHTTPRequestHandler):
             page = (QR_PAGE.replace("__PLAT__", plat).replace("__ACC__", quote(account))
                     .replace("__TOKEN__", TOKEN))
             self._send(page, "text/html; charset=utf-8")
+        elif self.path.startswith("/pick"):
+            qs = parse_qs(urlparse(self.path).query)
+            kind = (qs.get("kind") or ["video"])[0]
+            path, err = pick_path("cover" if kind == "cover" else "video")
+            self._send(json.dumps({"path": path, "error": err}, ensure_ascii=False),
+                       "application/json; charset=utf-8")
+        elif self.path.startswith("/fexists"):
+            qs = parse_qs(urlparse(self.path).query)
+            p = (qs.get("path") or [""])[0]
+            self._send(json.dumps({"exists": bool(p) and Path(p).is_file()},
+                                  ensure_ascii=False), "application/json; charset=utf-8")
         elif self.path.startswith("/qrstate"):
             qs = parse_qs(urlparse(self.path).query)
             plat = (qs.get("platform") or [QR_PLATFORM[0] or "douyin"])[0]
@@ -739,7 +829,12 @@ class H(BaseHTTPRequestHandler):
             plats = "".join(
                 f'<label><input type="checkbox" name="platforms" value="{p}" checked> {cn}</label>'
                 for p, cn in PLATFORMS)
-            self._send(PAGE.replace("__PLATS__", plats).replace("__TOKEN__", TOKEN), "text/html; charset=utf-8")
+            vdef, cdef = current_post_defaults()
+            page = (PAGE.replace("__PLATS__", plats)
+                        .replace("__VIDEO__", html.escape(vdef, quote=True))
+                        .replace("__COVER__", html.escape(cdef, quote=True))
+                        .replace("__TOKEN__", TOKEN))
+            self._send(page, "text/html; charset=utf-8")
 
     def _send(self, body, ctype):
         data = body.encode("utf-8")
