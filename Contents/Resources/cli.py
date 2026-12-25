@@ -361,6 +361,12 @@ def cmd_oneclick(args) -> int:
             "cover": core.resolve(post_path.parent, post["cover"]) if post.get("cover") else "",
             "title": post["title"], "desc": post.get("desc") or "",
             "tags": tags, "platforms": ",".join(plats)}
+    # 逐平台定制文案（与 WebUI 五个输入框一一对应），避免 oneclick 把 variants 覆盖掉
+    for p in core.PLATFORMS:
+        pv = core.platform_post(post, p)
+        form[f"v_{p}_title"] = pv["title"]
+        form[f"v_{p}_desc"] = pv["desc"]
+        form[f"v_{p}_tags"] = ",".join(pv["tags"])
     try:
         _http_post(url + "/act", form, timeout=20)
     except Exception as e:

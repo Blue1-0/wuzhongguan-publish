@@ -162,19 +162,88 @@ def check_login(platform: str, account: str) -> str:
     return "stale-check" if (platform == "douyin" and has_cookie) else "expired"
 
 
+# 各平台差异化默认风格：避免五平台标题/简介/话题逐字相同被风控判为批量矩阵分发。
+# 仅为缺省值，WebUI 每个平台都有独立输入框，用户可随时覆盖。
+PLATFORM_EXTRA_TAGS = {
+    "douyin": ["日常分享", "记录美好"],
+    "kuaishou": ["记录生活", "今天拍点啥"],
+    "xiaohongshu": ["日常记录", "生活碎片"],
+    "bilibili": ["随手拍", "日常"],
+    "tencent": ["分享日常", "治愈一刻"],
+}
+PLATFORM_TITLE_DECO = {
+    "douyin": "",
+    "kuaishou": "～",
+    "xiaohongshu": "✨",
+    "bilibili": "【日常】",
+    "tencent": "·日常",
+}
+PLATFORM_DESC_TAIL = {
+    "douyin": "",
+    "kuaishou": " 评论区聊聊～",
+    "xiaohongshu": " ✨记录一下",
+    "bilibili": " 喜欢的话点个赞～",
+    "tencent": " 分享给喜欢的人～",
+}
+
+
+def differentiate(post: dict, platform: str) -> dict:
+    """按平台生成差异化 title/desc/tags（保留主文案语义，不引入题材错配词）。"""
+    base_title = str(post.get("title") or "").strip()
+    base_desc = str(post.get("desc") or "").strip()
+    base_tags = [str(t).strip().lstrip("#") for t in (post.get("tags") or []) if str(t).strip()]
+    deco = PLATFORM_TITLE_DECO.get(platform, "")
+    title = base_title
+    if deco == "【日常】" and not title.startswith("【"):
+        title = deco + title
+    elif deco and deco not in title and not title.endswith(("～", "!", "！", "✨")):
+        title = title + deco
+    desc = base_desc
+    tail = PLATFORM_DESC_TAIL.get(platform, "")
+    if tail and tail not in desc:
+        desc = (desc + tail).strip()
+    # 各平台话题顺序与组合不同，打破完全一致的话题指纹
+    core = list(reversed(base_tags)) if platform in ("kuaishou", "bilibili") else list(base_tags)
+    extra = PLATFORM_EXTRA_TAGS.get(platform, [])
+    tags = []
+    for t in core + extra:
+        if t and t not in tags:
+            tags.append(t)
+    return {"title": title, "desc": desc, "tags": tags}
+
+
+def platform_post(post: dict, platform: str) -> dict:
+    """取该平台实际文案：variants[platform] 显式字段优先，否则按差异化规则生成。"""
+    v = ((post.get("variants") or {}).get(platform) or {})
+    diff = differentiate(post, platform)
+    out = dict(diff)
+    for k in ("title", "desc", "tags"):
+        val = v.get(k)
+        if val is None or val == "" or val == []:
+            continue
+        if k == "tags":
+            out[k] = [str(t).strip().lstrip("#") for t in
+                      (val.replace("，", ",").split(",") if isinstance(val, str) else val)
+                      if str(t).strip()]
+        else:
+            out[k] = str(val).strip()
+    return out
+
+
 def build_cmd(platform: str, post: dict, account: str, base: Path) -> list[str]:
-    title = post["title"]
+    pv = platform_post(post, platform)
+    title = pv["title"] or post["title"]
     limit = TITLE_LIMIT.get(platform)
     if limit and len(title) > limit:
         print(f"  [裁剪] {PLATFORM_CN[platform]} 标题 {len(title)}字 > {limit}，截断",
               file=sys.stderr)
         title = title[:limit]
-    tags = post.get("tags", [])[: TAG_LIMIT[platform]]
+    tags = pv["tags"][: TAG_LIMIT[platform]]
     cmd = ["sau", platform, "upload-video",
            "--account", account,
            "--file", resolve(base, post["file"]),
            "--title", title]
-    desc = post.get("desc") or (title if platform == "bilibili" else None)
+    desc = pv["desc"] or (title if platform == "bilibili" else None)
     if desc:
         cmd += ["--desc", desc]
     if platform == "bilibili":

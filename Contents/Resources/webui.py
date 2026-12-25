@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, quote, urlparse
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import setup_sau  # noqa: E402
+import publish as core  # noqa: E402
 
 PLATFORMS = [("douyin", "抖音"), ("kuaishou", "快手"), ("xiaohongshu", "小红书"),
              ("bilibili", "B站"), ("tencent", "视频号")]
@@ -131,25 +132,48 @@ def pick_path(kind="video"):
     return path, ""
 
 
+def _join_tags(tags):
+    return ",".join(str(t).strip().lstrip("#") for t in (tags or []) if str(t).strip())
+
+
+def variant_defaults(post: dict) -> dict:
+    """每个平台一组 title/desc/tags：优先用已保存的定制文案，否则按差异化规则生成。"""
+    saved = (post.get("variants") or {})
+    out = {}
+    for p, _ in PLATFORMS:
+        diff = core.differentiate(post, p)
+        v = saved.get(p) or {}
+        tags = v.get("tags")
+        if isinstance(tags, str):
+            tags = [t.strip().lstrip("#") for t in tags.replace("，", ",").split(",") if t.strip()]
+        out[p] = {
+            "title": str(v.get("title") or diff["title"]),
+            "desc": str(v.get("desc") if v.get("desc") is not None else diff["desc"]),
+            "tags": _join_tags(tags if tags is not None else diff["tags"]),
+        }
+    return out
+
+
 def current_post_defaults():
-    """用当前文案包完整预填表单（视频/封面/标题/简介/话题），点开即可一键发布。"""
-    defaults = {"video": "", "cover": "", "title": "", "desc": "",
-                "tags": "可爱,动画,雾中观,雾龙,雾蛙", "account": "wuzhongguan"}
+    """用当前文案包完整预填表单（视频/封面/通用文案/五平台定制文案），点开即可一键发布。"""
+    post = {}
     try:
         p = APP_HOME / "post.current.json"
         if p.exists():
-            d = json.loads(p.read_text(encoding="utf-8"))
-            defaults.update({
-                "video": str(d.get("file") or ""),
-                "cover": str(d.get("cover") or ""),
-                "title": str(d.get("title") or ""),
-                "desc": str(d.get("desc") or ""),
-                "tags": ",".join(str(t).lstrip("#") for t in (d.get("tags") or []))
-                        if d.get("tags") else defaults["tags"],
-                "account": str(d.get("account") or "wuzhongguan"),
-            })
+            post = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         pass
+    defaults = {"video": "", "cover": "", "title": "", "desc": "",
+                "tags": "可爱,动画,雾中观,雾龙,雾蛙", "account": "wuzhongguan"}
+    defaults.update({
+        "video": str(post.get("file") or ""),
+        "cover": str(post.get("cover") or ""),
+        "title": str(post.get("title") or ""),
+        "desc": str(post.get("desc") or ""),
+        "tags": _join_tags(post.get("tags")) or defaults["tags"],
+        "account": str(post.get("account") or "wuzhongguan"),
+    })
+    defaults["variants"] = variant_defaults(post)
     return defaults
 
 
@@ -692,6 +716,15 @@ input,textarea{width:100%;box-sizing:border-box;background:#0d1117;color:#e8edf2
 .pathrow button{white-space:nowrap;padding:10px 14px;font-size:14px;background:#2b3644}
 .hint{font-size:12px;color:#93a3b5;margin-top:4px;min-height:16px}
 .plats{display:flex;gap:16px;flex-wrap:wrap;margin-top:6px}.plats label{color:#e8edf2;font-size:15px;margin:0}
+.vgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:8px}
+.vcard{background:#0d1117;border:1px solid #303a46;border-radius:10px;padding:10px}
+.vhead{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:14px;margin-bottom:4px}
+.vhead button{padding:4px 9px;font-size:12px;border-radius:6px}
+.vcard label{margin:6px 0 3px;font-size:12px}
+.vcard input,.vcard textarea{padding:7px 9px;font-size:13px}
+.vbtns{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.vbtns button{padding:7px 12px;font-size:13px}
+@media(max-width:680px){.vgrid{grid-template-columns:1fr}}
 .btns{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap}
 button{border:0;border-radius:10px;padding:12px 18px;font-size:15px;cursor:pointer;background:#2b3644;color:#e8edf2}
 button.go{background:#0a84ff;color:#fff;font-weight:700}
@@ -730,13 +763,20 @@ button.go{background:#0a84ff;color:#fff;font-weight:700}
 <button type="button" onclick="pickFile('cover')">选择封面…</button>
 <button type="button" onclick="previewCover()">预览封面…</button></div>
 <div class="hint" id="hint-cover"></div>
-<label>标题</label><input name="title" value="__TITLE__" placeholder="标题写这里">
-<label>简介</label><textarea name="desc" rows="3">__DESC__</textarea>
-<label>话题（逗号分隔）</label><input name="tags" value="__TAGS__">
 <label>账号名</label><input name="account" value="__ACCOUNT__">
 <label>发布到</label><div class="plats">
 __PLATS__
 </div>
+<label>通用文案（基准，用于批量生成各平台差异化文案）</label>
+<input name="title" value="__TITLE__" placeholder="标题写这里">
+<label>简介</label><textarea name="desc" rows="2">__DESC__</textarea>
+<label>话题（逗号分隔）</label><input name="tags" value="__TAGS__">
+<label>各平台定制文案（最终发布以这里每个平台的输入框为准）</label>
+<div class="vbtns">
+<button type="button" onclick="syncBase()">同步通用文案到全部</button>
+<button type="button" onclick="regenVariants()">重新生成差异化</button>
+</div>
+<div class="vgrid">__VARIANTS__</div>
 <div class="btns">
 <button type="button" onclick="act('check')">① 检测登录态</button>
 <button type="button" onclick="act('keepalive')">保活续期</button>
@@ -772,6 +812,22 @@ async function postAct(fd){
 async function act(a){
  const fd=new FormData(document.getElementById('f')); fd.set('action',a);
  await postAct(fd);
+}
+const VARIANT_PLATS=['douyin','kuaishou','xiaohongshu','bilibili','tencent'];
+function baseFields(){
+ const f=document.getElementById('f');
+ return {title:f.elements.title.value.trim(),desc:f.elements.desc.value.trim(),tags:f.elements.tags.value.trim()};
+}
+function copyBaseTo(p){
+ const b=baseFields(),f=document.getElementById('f');
+ f.elements['v_'+p+'_title'].value=b.title;
+ f.elements['v_'+p+'_desc'].value=b.desc;
+ f.elements['v_'+p+'_tags'].value=b.tags;
+}
+function syncBase(){VARIANT_PLATS.forEach(copyBaseTo);}
+async function regenVariants(){
+ const fd=new FormData(document.getElementById('f')); fd.set('action','regen_variants');
+ if(await postAct(fd)) location.reload();
 }
 async function pickFile(kind){
  const r=await fetch('/pick?kind='+encodeURIComponent(kind));const d=await r.json();
@@ -1063,7 +1119,18 @@ class H(BaseHTTPRequestHandler):
                 f'<label><input type="checkbox" name="platforms" value="{p}" checked> {cn}</label>'
                 for p, cn in PLATFORMS)
             d = current_post_defaults()
+            vcards = "".join(
+                '<div class="vcard"><div class="vhead"><span>' + cn + '</span>'
+                '<button type="button" onclick="copyBaseTo(\'' + p + '\')">用通用文案</button></div>'
+                '<label>标题</label><input name="v_' + p + '_title" value="'
+                + html.escape(d["variants"][p]["title"], quote=True) + '">'
+                '<label>简介</label><textarea name="v_' + p + '_desc" rows="2">'
+                + html.escape(d["variants"][p]["desc"]) + '</textarea>'
+                '<label>话题（逗号分隔）</label><input name="v_' + p + '_tags" value="'
+                + html.escape(d["variants"][p]["tags"], quote=True) + '"></div>'
+                for p, cn in PLATFORMS)
             page = (PAGE.replace("__PLATS__", plats)
+                        .replace("__VARIANTS__", vcards)
                         .replace("__VIDEO__", html.escape(d["video"], quote=True))
                         .replace("__COVER__", html.escape(d["cover"], quote=True))
                         .replace("__TITLE__", html.escape(d["title"], quote=True))
@@ -1139,21 +1206,66 @@ class H(BaseHTTPRequestHandler):
             if proc:
                 kill_proc_group(proc)
             say("[流程] 已取消一键发布流程")
+        elif action == "regen_variants":
+            home = Path.home() / "Library/Application Support/WuzhongguanPublish"
+            home.mkdir(parents=True, exist_ok=True)
+            path = home / "post.current.json"
+            old = {}
+            if path.exists():
+                try:
+                    old = json.loads(path.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            post = dict(old)
+            post.update({
+                "file": get("video") or old.get("file"),
+                "cover": get("cover") or None,
+                "title": get("title") or old.get("title", ""),
+                "desc": get("desc"),
+                "tags": [t.strip().lstrip("#") for t in
+                         get("tags").replace("，", ",").split(",") if t.strip()],
+                "account": account,
+            })
+            post.pop("variants", None)
+            post["variants"] = {
+                p: core.differentiate(post, p) for p, _ in PLATFORMS}
+            path.write_text(json.dumps(post, ensure_ascii=False, indent=2),
+                            encoding="utf-8")
+            say("[文案] 已按通用文案重新生成五平台差异化文案")
         elif action in ("dry", "go"):
             if not plat_list:
                 say("[缺内容] 至少勾选一个平台")
             elif not get("video") or not get("title"):
                 say("[缺内容] 视频路径和标题必填")
             else:
+                # AppTranslocation 下 HERE 只读/不存在，文案包写用户目录（2026-12-23 实测崩溃）
+                home = Path.home() / "Library/Application Support/WuzhongguanPublish"
+                home.mkdir(parents=True, exist_ok=True)
+                path = home / "post.current.json"
+                old = {}
+                if path.exists():
+                    try:
+                        old = json.loads(path.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
                 post = {"file": get("video"), "cover": get("cover") or None,
                         "title": get("title"), "desc": get("desc"),
                         "tags": [t.strip().lstrip("#") for t in
                                  get("tags").replace("，", ",").split(",") if t.strip()],
                         "schedule": None, "ai_declaration": False}
-                # AppTranslocation 下 HERE 只读/不存在，文案包写用户目录（2026-12-23 实测崩溃）
-                home = Path.home() / "Library/Application Support/WuzhongguanPublish"
-                home.mkdir(parents=True, exist_ok=True)
-                path = home / "post.current.json"
+                variants = {}
+                for p, _ in PLATFORMS:
+                    if f"v_{p}_title" in form or f"v_{p}_desc" in form or f"v_{p}_tags" in form:
+                        variants[p] = {
+                            "title": get(f"v_{p}_title"),
+                            "desc": get(f"v_{p}_desc"),
+                            "tags": [t.strip().lstrip("#") for t in
+                                     get(f"v_{p}_tags").replace("，", ",").split(",") if t.strip()],
+                        }
+                if variants:
+                    post["variants"] = variants
+                elif old.get("variants"):
+                    post["variants"] = old["variants"]
                 path.write_text(json.dumps(post, ensure_ascii=False, indent=2),
                                 encoding="utf-8")
                 if action == "go":

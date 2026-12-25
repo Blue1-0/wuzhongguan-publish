@@ -1,1 +1,16 @@
-{"ai_declaration":false,"cover":"./out/封面.jpg","desc":"简介写这里","file":"./out/成品.mp4","schedule":null,"tags":["搞钱","创业","副业","AI","雾中观"],"title":"标题写这里（小红书会自动截到20字）"}
+{
+  "ai_declaration": false,
+  "cover": "./out/封面.jpg",
+  "desc": "简介写这里",
+  "file": "./out/成品.mp4",
+  "schedule": null,
+  "tags": ["搞钱", "创业", "副业", "AI", "雾中观"],
+  "title": "标题写这里（小红书会自动截到20字）",
+  "variants": {
+    "douyin": {"title": "抖音定制标题", "desc": "抖音定制简介", "tags": ["搞钱", "日常分享"]},
+    "kuaishou": {"title": "快手定制标题～", "desc": "快手定制简介 评论区聊聊～", "tags": ["副业", "记录生活"]},
+    "xiaohongshu": {"title": "小红书定制标题✨", "desc": "小红书定制简介 ✨记录一下", "tags": ["搞钱", "日常记录"]},
+    "bilibili": {"title": "【日常】B站定制标题", "desc": "B站定制简介 喜欢的话点个赞～", "tags": ["创业", "随手拍"]},
+    "tencent": {"title": "视频号定制标题·日常", "desc": "视频号定制简介 分享给喜欢的人～", "tags": ["雾中观", "分享日常"]}
+  }
+}
